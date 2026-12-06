@@ -22,6 +22,31 @@ public sealed class MentorshipService(IMentorshipStore store, TimeProvider timeP
     public Task<Mentorship?> FindMentorshipAsync(Guid mentorshipId, Guid userId, CancellationToken cancellationToken) =>
         store.FindMentorshipAsync(mentorshipId, userId, cancellationToken);
 
+    public async Task<MentorshipPage?> ListMentorshipsAsync(Guid userId, MentorshipStatus? status,
+        int limit, string? cursor, CancellationToken cancellationToken)
+    {
+        MentorshipPosition? after = null;
+        if (cursor is not null)
+        {
+            if (!Cursor.TryDecode<MentorshipCursor>(cursor, out var decoded) || decoded.UserId != userId
+                || decoded.Status != status || decoded.Position.Id == Guid.Empty
+                || decoded.Position.StartsAt.Offset != TimeSpan.Zero)
+            {
+                return null;
+            }
+
+            after = decoded.Position;
+        }
+
+        var found = await store.ListMentorshipsAsync(userId, status, after, limit + 1, cancellationToken);
+        var items = found.Take(limit).ToArray();
+        var nextCursor = found.Count > limit
+            ? Cursor.Encode(new MentorshipCursor(userId, status, new(items[^1].StartsAt, items[^1].Id)))
+            : null;
+
+        return new MentorshipPage(items, nextCursor);
+    }
+
     public async Task<MentorshipRequestPage?> ListRequestsAsync(
         Guid userId, MentorshipRequestDirection direction, MentorshipRequestStatus? status,
         int limit, string? cursor, CancellationToken cancellationToken)
@@ -56,4 +81,6 @@ public sealed class MentorshipService(IMentorshipStore store, TimeProvider timeP
 
     private sealed record RequestCursor(Guid UserId, MentorshipRequestDirection Direction,
         MentorshipRequestStatus? Status, MentorshipRequestPosition Position);
+
+    private sealed record MentorshipCursor(Guid UserId, MentorshipStatus? Status, MentorshipPosition Position);
 }

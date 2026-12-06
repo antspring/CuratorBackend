@@ -179,6 +179,47 @@ public sealed class MentorshipRequestsTests(ApiFactory factory) : IClassFixture<
         Assert.Equal(accepted ? 1 : 0, await db.Mentorships.CountAsync(pair => pair.RequestId == saved.Id));
     }
 
+    [Fact]
+    public async Task ListMentorships_ReturnsOnlyOwnPairsAndScopesCursor()
+    {
+        var (mentee, _) = await ParticipantAsync(Roles.Mentee);
+        var (mentor, mentorId) = await ParticipantAsync(Roles.Mentor);
+        var (otherMentor, otherMentorId) = await ParticipantAsync(Roles.Mentor);
+        var (outsider, _) = await factory.SignedInClientAsync();
+        var first = await CreatePairAsync(mentee, mentor, mentorId);
+        var latest = await CreatePairAsync(mentee, otherMentor, otherMentorId);
+        const string active = $"{MentorshipsPath}?status=active";
+
+        var firstPage = await mentee.GetFromJsonAsync<MentorshipPageDto>($"{active}&limit=1");
+        Assert.Equal(latest, Assert.Single(firstPage!.Items));
+        var cursor = Uri.EscapeDataString(Assert.IsType<string>(firstPage.NextCursor));
+        var secondPage = await mentee.GetFromJsonAsync<MentorshipPageDto>($"{active}&limit=1&cursor={cursor}");
+        Assert.Equal(first, Assert.Single(secondPage!.Items));
+        Assert.Null(secondPage.NextCursor);
+
+        var mentorPage = await mentor.GetFromJsonAsync<MentorshipPageDto>(MentorshipsPath);
+        Assert.Equal(first, Assert.Single(mentorPage!.Items));
+        var outsiderPage = await outsider.GetFromJsonAsync<MentorshipPageDto>(MentorshipsPath);
+        Assert.Empty(outsiderPage!.Items);
+        Assert.Null(outsiderPage.NextCursor);
+        var completed = await mentee.GetFromJsonAsync<MentorshipPageDto>($"{MentorshipsPath}?status=completed");
+        Assert.Empty(completed!.Items);
+
+        await AssertProblemAsync(await mentor.GetAsync($"{active}&cursor={cursor}"), HttpStatusCode.BadRequest, "invalid_cursor");
+        await AssertProblemAsync(await mentee.GetAsync($"{MentorshipsPath}?cursor={cursor}"),
+            HttpStatusCode.BadRequest, "invalid_cursor");
+        Assert.Equal(HttpStatusCode.Unauthorized, (await factory.CreateClient().GetAsync(MentorshipsPath)).StatusCode);
+    }
+
+    private static async Task<MentorshipDto> CreatePairAsync(HttpClient mentee, HttpClient mentor, Guid mentorId)
+    {
+        var request = await mentee.PostAsJsonAsync(RequestsPath, new { mentorId, durationMonths = 3 });
+        request.EnsureSuccessStatusCode();
+        var accepted = await mentor.PostAsync($"{request.Headers.Location}/accept", null);
+        accepted.EnsureSuccessStatusCode();
+        return (await accepted.ReadAsync<AcceptanceDto>()).Mentorship;
+    }
+
     private async Task<(HttpClient Client, Guid UserId)> ParticipantAsync(string role)
     {
         var (client, tokens) = await factory.SignedInClientAsync();
@@ -223,6 +264,8 @@ public sealed class MentorshipRequestsTests(ApiFactory factory) : IClassFixture<
         DateTimeOffset StartsAt, DateTimeOffset PlannedEndsAt);
 
     private sealed record RequestPageDto(RequestDto[] Items, string? NextCursor);
+
+    private sealed record MentorshipPageDto(MentorshipDto[] Items, string? NextCursor);
 
     private sealed record AcceptanceDto(RequestDto Request, MentorshipDto Mentorship);
 }

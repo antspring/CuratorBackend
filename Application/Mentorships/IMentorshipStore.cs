@@ -19,4 +19,7 @@ public interface IMentorshipStore
         MentorshipRequestPosition? after, int limit, CancellationToken cancellationToken);
 
     Task<Mentorship?> FindMentorshipAsync(Guid mentorshipId, Guid userId, CancellationToken cancellationToken);
+
+    Task<IReadOnlyList<Mentorship>> ListMentorshipsAsync(Guid userId, MentorshipStatus? status,
+        MentorshipPosition? after, int take, CancellationToken cancellationToken);
 }

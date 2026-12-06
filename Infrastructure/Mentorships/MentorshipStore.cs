@@ -146,8 +146,29 @@ internal sealed class MentorshipStore(AppDbContext db, PersonalProfileStore prof
     }
 
     public Task<Mentorship?> FindMentorshipAsync(Guid mentorshipId, Guid userId, CancellationToken cancellationToken) =>
-        db.Mentorships.AsNoTracking().SingleOrDefaultAsync(mentorship => mentorship.Id == mentorshipId
-            && (mentorship.MenteeId == userId || mentorship.MentorId == userId), cancellationToken);
+        MentorshipsFor(userId).SingleOrDefaultAsync(mentorship => mentorship.Id == mentorshipId, cancellationToken);
+
+    public async Task<IReadOnlyList<Mentorship>> ListMentorshipsAsync(Guid userId, MentorshipStatus? status,
+        MentorshipPosition? after, int take, CancellationToken cancellationToken)
+    {
+        var mentorships = MentorshipsFor(userId);
+        if (status is { } requestedStatus)
+        {
+            mentorships = mentorships.Where(mentorship => mentorship.Status == requestedStatus);
+        }
+
+        if (after is not null)
+        {
+            mentorships = mentorships.Where(mentorship => mentorship.StartsAt < after.StartsAt
+                || (mentorship.StartsAt == after.StartsAt && mentorship.Id.CompareTo(after.Id) < 0));
+        }
+
+        return await mentorships.OrderByDescending(mentorship => mentorship.StartsAt)
+            .ThenByDescending(mentorship => mentorship.Id).Take(take).ToListAsync(cancellationToken);
+    }
+
+    private IQueryable<Mentorship> MentorshipsFor(Guid userId) => db.Mentorships.AsNoTracking()
+        .Where(mentorship => mentorship.MenteeId == userId || mentorship.MentorId == userId);
 
     private IQueryable<MentorshipRequest> RequestsFor(Guid userId, MentorshipRequestDirection direction) =>
         direction == MentorshipRequestDirection.Incoming
