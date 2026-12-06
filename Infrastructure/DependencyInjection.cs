@@ -75,6 +75,7 @@ public static class DependencyInjection
         services.AddScoped<PersonalProfileStore>();
         services.AddScoped<IMenteeProfileStore, MenteeProfileStore>();
         services.AddScoped<IMentorProfileStore, MentorProfileStore>();
+        services.AddScoped<IMentorSearchStore, MentorSearchStore>();
         services.AddScoped<IMentorshipStore, MentorshipStore>();
 
         services.AddJwtAuthentication(configuration);

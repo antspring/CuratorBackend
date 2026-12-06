@@ -10,6 +10,8 @@ public sealed record LookupResponse(Guid Id, string Name)
 
 public sealed record MentorSkillViewResponse(LookupResponse Skill, LookupResponse Level);
 
+public sealed record MentorSearchItemResponse(MentorResponse Mentor);
+
 public sealed record MentorResponse(
     Guid UserId,
     string FirstName,

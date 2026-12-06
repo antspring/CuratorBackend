@@ -12,10 +12,23 @@ public sealed class MentorCardService(IMentorProfileStore store, ICatalogLookup 
             return null;
         }
 
+        return (await ToViewsAsync([snapshot], cancellationToken))[0];
+    }
+
+    internal async Task<IReadOnlyList<MentorCardView>> ToViewsAsync(
+        IEnumerable<MentorProfileSnapshot> snapshots, CancellationToken cancellationToken)
+    {
+        var profiles = snapshots.ToArray();
+        var ids = profiles.SelectMany(CatalogIds).Distinct().ToArray();
+        var entries = await catalogs.FindAsync(ids, cancellationToken);
+        return profiles.Select(profile => ToView(profile, entries)).ToArray();
+    }
+
+    private static IEnumerable<Guid> CatalogIds(MentorProfileSnapshot snapshot)
+    {
         var personal = snapshot.Personal;
         var mentor = snapshot.Mentor;
-
-        Guid[] ids =
+        return
         [
             personal.CityId,
             personal.LanguageId,
@@ -27,8 +40,12 @@ public sealed class MentorCardService(IMentorProfileStore store, ICatalogLookup 
             .. mentor.OwnedSkills.SelectMany(skill => new[] { skill.SkillId, skill.SkillLevelId }),
             .. mentor.Directions.Select(direction => direction.DirectionId),
         ];
+    }
 
-        var found = await catalogs.FindAsync(ids.Distinct().ToList(), cancellationToken);
+    private MentorCardView ToView(MentorProfileSnapshot snapshot, IReadOnlyDictionary<Guid, CatalogRef> found)
+    {
+        var personal = snapshot.Personal;
+        var mentor = snapshot.Mentor;
         LookupView Lookup(Guid id) => new(id, found[id].Name);
 
         var currentWorkplace = mentor.Workplaces.Where(workplace => workplace.IsCurrent)
