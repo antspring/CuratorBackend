@@ -54,14 +54,7 @@ internal sealed class MentorshipStore(AppDbContext db, PersonalProfileStore prof
             ? await db.Database.BeginTransactionAsync(cancellationToken)
             : null;
 
-        var incoming = db.MentorshipRequests.Where(request => request.Id == requestId && request.MentorId == mentorId);
-        var menteeId = await incoming.Select(request => (Guid?)request.MenteeId).SingleOrDefaultAsync(cancellationToken);
-        if (menteeId is not { } authorId || !await profiles.LockUserAsync(authorId, cancellationToken))
-        {
-            return new AcceptMentorshipRequestResult.NotFound();
-        }
-
-        var request = await incoming.SingleOrDefaultAsync(cancellationToken);
+        var request = await FindRequestForUpdateAsync(requestId, mentorId, MentorshipRequestDirection.Incoming, cancellationToken);
         if (request is null)
         {
             return new AcceptMentorshipRequestResult.NotFound();
@@ -95,6 +88,36 @@ internal sealed class MentorshipStore(AppDbContext db, PersonalProfileStore prof
         return new AcceptMentorshipRequestResult.Accepted(request, mentorship);
     }
 
+    public async Task<CloseMentorshipRequestResult> CloseRequestAsync(Guid requestId, Guid userId,
+        MentorshipRequestDirection direction, string? reason, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        await using var transaction = Transaction.Current is null
+            ? await db.Database.BeginTransactionAsync(cancellationToken)
+            : null;
+
+        var request = await FindRequestForUpdateAsync(requestId, userId, direction, cancellationToken);
+        if (request is null)
+        {
+            return new CloseMentorshipRequestResult.NotFound();
+        }
+
+        var closed = direction == MentorshipRequestDirection.Incoming
+            ? request.TryReject(reason, now)
+            : request.TryCancel(reason, now);
+        if (!closed)
+        {
+            return new CloseMentorshipRequestResult.InvalidTransition();
+        }
+
+        await db.SaveChangesAsync(cancellationToken);
+        if (transaction is not null)
+        {
+            await transaction.CommitAsync(cancellationToken);
+        }
+
+        return new CloseMentorshipRequestResult.Closed(request);
+    }
+
     public Task<MentorshipRequestSnapshot?> FindRequestAsync(Guid requestId, Guid userId, CancellationToken cancellationToken) =>
         WithMentorshipId(db.MentorshipRequests.AsNoTracking().Where(request => request.Id == requestId
             && (request.MenteeId == userId || request.MentorId == userId)))
@@ -104,10 +127,7 @@ internal sealed class MentorshipStore(AppDbContext db, PersonalProfileStore prof
         Guid userId, MentorshipRequestDirection direction, MentorshipRequestStatus? status,
         MentorshipRequestPosition? after, int limit, CancellationToken cancellationToken)
     {
-        var requests = db.MentorshipRequests.AsNoTracking();
-        requests = direction == MentorshipRequestDirection.Incoming
-            ? requests.Where(request => request.MentorId == userId)
-            : requests.Where(request => request.MenteeId == userId);
+        var requests = RequestsFor(userId, direction).AsNoTracking();
 
         if (status is { } requestedStatus)
         {
@@ -128,6 +148,21 @@ internal sealed class MentorshipStore(AppDbContext db, PersonalProfileStore prof
     public Task<Mentorship?> FindMentorshipAsync(Guid mentorshipId, Guid userId, CancellationToken cancellationToken) =>
         db.Mentorships.AsNoTracking().SingleOrDefaultAsync(mentorship => mentorship.Id == mentorshipId
             && (mentorship.MenteeId == userId || mentorship.MentorId == userId), cancellationToken);
+
+    private IQueryable<MentorshipRequest> RequestsFor(Guid userId, MentorshipRequestDirection direction) =>
+        direction == MentorshipRequestDirection.Incoming
+            ? db.MentorshipRequests.Where(request => request.MentorId == userId)
+            : db.MentorshipRequests.Where(request => request.MenteeId == userId);
+
+    private async Task<MentorshipRequest?> FindRequestForUpdateAsync(Guid requestId, Guid userId,
+        MentorshipRequestDirection direction, CancellationToken cancellationToken)
+    {
+        var query = RequestsFor(userId, direction).Where(request => request.Id == requestId);
+        var menteeId = await query.Select(request => (Guid?)request.MenteeId).SingleOrDefaultAsync(cancellationToken);
+        return menteeId is { } authorId && await profiles.LockUserAsync(authorId, cancellationToken)
+            ? await query.SingleOrDefaultAsync(cancellationToken)
+            : null;
+    }
 
     private IQueryable<MentorshipRequestSnapshot> WithMentorshipId(IQueryable<MentorshipRequest> requests) =>
         requests.Select(request => new MentorshipRequestSnapshot(request,

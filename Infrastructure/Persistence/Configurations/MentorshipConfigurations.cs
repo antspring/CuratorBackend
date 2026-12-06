@@ -15,6 +15,7 @@ internal sealed class MentorshipRequestConfiguration : IEntityTypeConfiguration<
         builder.Property(request => request.Id).ValueGeneratedNever();
         builder.Property(request => request.DurationMonths).HasConversion<short>();
         builder.Property(request => request.Message).HasMaxLength(MentorshipRequest.MessageMaxLength);
+        builder.Property(request => request.DecisionReason).HasMaxLength(MentorshipRequest.DecisionReasonMaxLength);
         builder.Property(request => request.Status).HasMaxLength(16)
             .HasConversion(status => status.ToString().ToLowerInvariant(), value => Enum.Parse<MentorshipRequestStatus>(value, true));
 

@@ -105,6 +105,42 @@ public sealed class MentorshipRequestsController(MentorshipService service) : Co
         };
     }
 
+    [Authorize(Roles = Roles.Mentor)]
+    [HttpPost("{requestId:guid}/reject")]
+    [ProducesResponseType<MentorshipRequestResponse>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict)]
+    public Task<ActionResult<MentorshipRequestResponse>> Reject(Guid requestId, ReasonRequest input, CancellationToken cancellationToken) =>
+        CloseAsync(requestId, MentorshipRequestDirection.Incoming, input.Reason, cancellationToken);
+
+    [Authorize(Roles = Roles.Mentee)]
+    [HttpPost("{requestId:guid}/cancel")]
+    [ProducesResponseType<MentorshipRequestResponse>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict)]
+    public Task<ActionResult<MentorshipRequestResponse>> Cancel(Guid requestId, ReasonRequest input, CancellationToken cancellationToken) =>
+        CloseAsync(requestId, MentorshipRequestDirection.Outgoing, input.Reason, cancellationToken);
+
+    private async Task<ActionResult<MentorshipRequestResponse>> CloseAsync(Guid requestId,
+        MentorshipRequestDirection direction, string? reason, CancellationToken cancellationToken)
+    {
+        var result = await service.CloseRequestAsync(requestId, User.GetUserId(), direction, reason, cancellationToken);
+        return result switch
+        {
+            CloseMentorshipRequestResult.Closed closed => Ok(MentorshipRequestResponse.From(closed.Request, null)),
+            CloseMentorshipRequestResult.NotFound => RequestNotFound(),
+            CloseMentorshipRequestResult.InvalidTransition => this.ProblemWithCode(StatusCodes.Status409Conflict,
+                ErrorCodes.InvalidTransition, "Заявка уже закрыта."),
+            _ => throw new InvalidOperationException($"Неизвестный результат закрытия заявки: {result.GetType().Name}"),
+        };
+    }
+
     private ObjectResult RequestNotFound() => this.ProblemWithCode(StatusCodes.Status404NotFound,
         ErrorCodes.ResourceNotFound, "Заявка не найдена.");
 

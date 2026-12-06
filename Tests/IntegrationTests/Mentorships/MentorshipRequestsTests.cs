@@ -117,6 +117,67 @@ public sealed class MentorshipRequestsTests(ApiFactory factory) : IClassFixture<
             await mentee.PostAsJsonAsync(RequestsPath, new { mentorId = menteeId, durationMonths = 1 }), "mentorId");
     }
 
+    [Theory]
+    [InlineData("reject", "rejected")]
+    [InlineData("cancel", "cancelled")]
+    public async Task Close_OnlyAuthorizedParticipantCanCloseAndRetryPreservesDecision(string action, string status)
+    {
+        var (mentee, _) = await ParticipantAsync(Roles.Mentee);
+        var (mentor, mentorId) = await ParticipantAsync(Roles.Mentor);
+        var (outsider, _) = await ParticipantAsync(action == "reject" ? Roles.Mentor : Roles.Mentee);
+        var response = await mentee.PostAsJsonAsync(RequestsPath, new { mentorId, durationMonths = 3 });
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        var path = response.Headers.Location!.ToString();
+        var actor = action == "reject" ? mentor : mentee;
+        var other = action == "reject" ? mentee : mentor;
+        var closePath = $"{path}/{action}";
+        var input = new { reason = "Изменились планы" };
+
+        await AssertProblemAsync(await other.PostAsJsonAsync(closePath, input), HttpStatusCode.Forbidden, "forbidden");
+        await AssertProblemAsync(await outsider.PostAsJsonAsync(closePath, input), HttpStatusCode.NotFound, "resource_not_found");
+        var closed = await actor.PostAsJsonAsync(closePath, input);
+        Assert.Equal(HttpStatusCode.OK, closed.StatusCode);
+        var saved = await closed.ReadAsync<RequestDto>();
+        Assert.Equal(status, saved.Status);
+        Assert.Equal(input.reason, saved.DecisionReason);
+        Assert.NotNull(saved.DecidedAt);
+        Assert.Null(saved.MentorshipId);
+
+        var retry = await actor.PostAsJsonAsync(closePath, new { reason = "Другая причина" });
+        Assert.Equal(HttpStatusCode.OK, retry.StatusCode);
+        Assert.Equal(saved, await retry.ReadAsync<RequestDto>());
+        Assert.Equal(saved, await other.GetFromJsonAsync<RequestDto>(path));
+        var list = await mentee.GetFromJsonAsync<RequestPageDto>($"{RequestsPath}?direction=outgoing&status={status}");
+        Assert.Equal(saved, Assert.Single(list!.Items));
+        await AssertProblemAsync(await mentor.PostAsync($"{path}/accept", null), HttpStatusCode.Conflict, "invalid_transition");
+        var otherAction = action == "reject" ? "cancel" : "reject";
+        await AssertProblemAsync(await other.PostAsJsonAsync($"{path}/{otherAction}", input), HttpStatusCode.Conflict, "invalid_transition");
+        var newRequest = await mentee.PostAsJsonAsync(RequestsPath, new { mentorId, durationMonths = 3 });
+        Assert.Equal(HttpStatusCode.Created, newRequest.StatusCode);
+    }
+
+    [Fact]
+    public async Task AcceptAndCancel_ConcurrentCallsRecordOnlyOneDecision()
+    {
+        var (mentee, _) = await ParticipantAsync(Roles.Mentee);
+        var (mentor, mentorId) = await ParticipantAsync(Roles.Mentor);
+        var response = await mentee.PostAsJsonAsync(RequestsPath, new { mentorId, durationMonths = 3 });
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        var path = response.Headers.Location!.ToString();
+        var results = await Task.WhenAll(mentor.PostAsync($"{path}/accept", null), mentee.PostAsJsonAsync($"{path}/cancel", new { }));
+        var conflict = Assert.Single(results, item => item.StatusCode == HttpStatusCode.Conflict);
+        await AssertProblemAsync(conflict, HttpStatusCode.Conflict, "invalid_transition");
+        Assert.Single(results, item => item.StatusCode == HttpStatusCode.OK);
+
+        var saved = await mentee.GetFromJsonAsync<RequestDto>(path);
+        var accepted = results[0].StatusCode == HttpStatusCode.OK;
+        Assert.Equal(accepted ? "accepted" : "cancelled", saved!.Status);
+        Assert.Equal(accepted, saved.MentorshipId.HasValue);
+        await using var scope = factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        Assert.Equal(accepted ? 1 : 0, await db.Mentorships.CountAsync(pair => pair.RequestId == saved.Id));
+    }
+
     private async Task<(HttpClient Client, Guid UserId)> ParticipantAsync(string role)
     {
         var (client, tokens) = await factory.SignedInClientAsync();
@@ -155,7 +216,7 @@ public sealed class MentorshipRequestsTests(ApiFactory factory) : IClassFixture<
     }
 
     private sealed record RequestDto(Guid Id, Guid MenteeId, Guid MentorId, int DurationMonths, string Status,
-        DateTimeOffset? DecidedAt, Guid? MentorshipId);
+        DateTimeOffset? DecidedAt, Guid? MentorshipId, string? DecisionReason);
 
     private sealed record MentorshipDto(Guid Id, Guid RequestId, Guid MenteeId, Guid MentorId, string Status,
         DateTimeOffset StartsAt, DateTimeOffset PlannedEndsAt);

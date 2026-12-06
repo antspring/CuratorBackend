@@ -37,3 +37,12 @@ public abstract record AcceptMentorshipRequestResult
 
     public sealed record ActiveMentorshipExists : AcceptMentorshipRequestResult;
 }
+
+public abstract record CloseMentorshipRequestResult
+{
+    public sealed record Closed(MentorshipRequest Request) : CloseMentorshipRequestResult;
+
+    public sealed record NotFound : CloseMentorshipRequestResult;
+
+    public sealed record InvalidTransition : CloseMentorshipRequestResult;
+}
