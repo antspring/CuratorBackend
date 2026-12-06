@@ -24,6 +24,7 @@ public static class DependencyInjection
         services.AddScoped<MenteeProfileService>();
         services.AddScoped<MentorProfileService>();
         services.AddScoped<MentorCardService>();
+        services.AddScoped<MentorSearchService>();
         services.AddScoped<MentorshipService>();
 
         return services;
