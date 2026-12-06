@@ -47,25 +47,19 @@ public sealed class MentorshipRequestsController(MentorshipService service) : Co
         };
     }
 
+    [Authorize(Roles = Roles.Mentee + "," + Roles.Mentor)]
     [HttpGet]
     [ProducesResponseType<PageResponse<MentorshipRequestResponse>>(StatusCodes.Status200OK)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status400BadRequest)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status403Forbidden)]
     public async Task<ActionResult<PageResponse<MentorshipRequestResponse>>> List(
-        [FromQuery] MentorshipRequestDirection direction = MentorshipRequestDirection.Outgoing,
         [FromQuery] MentorshipRequestStatus? status = null,
         [FromQuery] [Range(PageResponse.MinLimit, PageResponse.MaxLimit)] int limit = PageResponse.DefaultLimit,
         [FromQuery] string? cursor = null,
         CancellationToken cancellationToken = default)
     {
-        var role = direction == MentorshipRequestDirection.Incoming ? Roles.Mentor : Roles.Mentee;
-        if (!User.IsInRole(role))
-        {
-            return this.ProblemWithCode(StatusCodes.Status403Forbidden, ErrorCodes.Forbidden,
-                "Заявки этого направления недоступны для вашей роли.");
-        }
-
+        var direction = User.IsInRole(Roles.Mentor) ? MentorshipRequestDirection.Incoming : MentorshipRequestDirection.Outgoing;
         var page = await service.ListRequestsAsync(User.GetUserId(), direction, status, limit, cursor, cancellationToken);
         return page is null
             ? this.ProblemWithCode(StatusCodes.Status400BadRequest, ErrorCodes.InvalidCursor, "Курсор повреждён или относится к другим фильтрам.")

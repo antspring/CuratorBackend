@@ -81,7 +81,7 @@ public sealed class MentorshipRequestsTests(ApiFactory factory) : IClassFixture<
         var sentToAnother = await mentee.PostAsJsonAsync(RequestsPath, new { mentorId = otherMentorId, durationMonths = 6 });
         sentToAnother.EnsureSuccessStatusCode();
 
-        var incoming = await mentor.GetFromJsonAsync<RequestPageDto>($"{RequestsPath}?direction=incoming&status=pending");
+        var incoming = await mentor.GetFromJsonAsync<RequestPageDto>($"{RequestsPath}?status=pending");
         Assert.Equal(expected.Id, Assert.Single(incoming!.Items).Id);
         Assert.Null(incoming.NextCursor);
         var firstPage = await mentee.GetFromJsonAsync<RequestPageDto>($"{RequestsPath}?limit=1&status=pending");
@@ -104,6 +104,7 @@ public sealed class MentorshipRequestsTests(ApiFactory factory) : IClassFixture<
         var (newUser, _) = await factory.SignedInClientAsync();
         var input = new { mentorId, durationMonths = 1 };
 
+        await AssertProblemAsync(await newUser.GetAsync(RequestsPath), HttpStatusCode.Forbidden, "forbidden");
         await AssertProblemAsync(await factory.CreateClient().PostAsJsonAsync(RequestsPath, input),
             HttpStatusCode.Unauthorized, "unauthenticated");
         await AssertProblemAsync(await newUser.PostAsJsonAsync(RequestsPath, input),
@@ -147,7 +148,7 @@ public sealed class MentorshipRequestsTests(ApiFactory factory) : IClassFixture<
         Assert.Equal(HttpStatusCode.OK, retry.StatusCode);
         Assert.Equal(saved, await retry.ReadAsync<RequestDto>());
         Assert.Equal(saved, await other.GetFromJsonAsync<RequestDto>(path));
-        var list = await mentee.GetFromJsonAsync<RequestPageDto>($"{RequestsPath}?direction=outgoing&status={status}");
+        var list = await mentee.GetFromJsonAsync<RequestPageDto>($"{RequestsPath}?status={status}");
         Assert.Equal(saved, Assert.Single(list!.Items));
         await AssertProblemAsync(await mentor.PostAsync($"{path}/accept", null), HttpStatusCode.Conflict, "invalid_transition");
         var otherAction = action == "reject" ? "cancel" : "reject";
