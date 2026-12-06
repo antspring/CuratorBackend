@@ -25,7 +25,7 @@ public sealed class MentorsController(MentorCardService mentorCardService, Mento
             return this.ProblemWithCode(StatusCodes.Status403Forbidden, ErrorCodes.Forbidden, "Поиск наставников доступен менти.");
         }
 
-        var result = await search.ListAsync(User.GetUserId(), request.Limit, request.Cursor, cancellationToken);
+        var result = await search.ListAsync(User.GetUserId(), request.ToFilters(), request.Limit, request.Cursor, cancellationToken);
         return result switch
         {
             MentorSearchResult.Found found => Ok(new PageResponse<MentorSearchItemResponse>(found.Items
