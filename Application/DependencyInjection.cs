@@ -1,5 +1,6 @@
 using Application.Accounts;
 using Application.Catalogs;
+using Application.Chats;
 using Application.Files;
 using Application.Mentees;
 using Application.Mentors;
@@ -26,6 +27,7 @@ public static class DependencyInjection
         services.AddScoped<MentorCardService>();
         services.AddScoped<MentorSearchService>();
         services.AddScoped<MentorshipService>();
+        services.AddScoped<ConversationService>();
 
         return services;
     }

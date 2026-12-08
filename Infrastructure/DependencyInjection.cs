@@ -1,10 +1,12 @@
 using Application.Accounts;
 using Application.Catalogs;
+using Application.Chats;
 using Application.Mentees;
 using Application.Mentors;
 using Application.Mentorships;
 using Application.Sessions;
 using Infrastructure.Authentication;
+using Infrastructure.Chats;
 using Infrastructure.Files;
 using Infrastructure.Identity;
 using Infrastructure.Mentees;
@@ -77,6 +79,7 @@ public static class DependencyInjection
         services.AddScoped<IMentorProfileStore, MentorProfileStore>();
         services.AddScoped<IMentorSearchStore, MentorSearchStore>();
         services.AddScoped<IMentorshipStore, MentorshipStore>();
+        services.AddScoped<IConversationStore, ConversationStore>();
 
         services.AddJwtAuthentication(configuration);
         services.AddFileStorage(configuration);

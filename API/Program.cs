@@ -1,3 +1,4 @@
+using API.Chats;
 using API.Cors;
 using API.Errors;
 using API.RateLimiting;
@@ -14,6 +15,7 @@ builder.Services.AddFrontendCors(builder.Configuration);
 builder.Services.AddApiControllers();
 builder.Services.AddApiProblemDetails();
 builder.Services.AddApiRateLimiting(builder.Configuration);
+builder.Services.AddChatRealtime();
 builder.Services.AddOpenApi();
 
 var app = builder.Build();
@@ -32,6 +34,7 @@ if (app.Environment.IsDevelopment())
 }
 
 app.MapControllers();
+app.MapHub<NotificationsHub>(NotificationsHub.Path, options => options.CloseOnAuthenticationExpiration = true);
 app.MapHealthChecks("/health").AllowAnonymous();
 
 app.Run();

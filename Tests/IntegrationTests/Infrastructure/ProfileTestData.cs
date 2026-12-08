@@ -1,9 +1,13 @@
 using System.Net;
 using System.Net.Http.Headers;
+using System.Net.Http.Json;
 using System.Text.Json;
 using Domain.Catalogs;
+using Domain.Users;
 using Infrastructure.Identity;
 using Infrastructure.Persistence;
+using IntegrationTests.Mentees;
+using IntegrationTests.Mentors;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -35,6 +39,37 @@ public static class ProfileTestData
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", tokens.AccessToken);
 
         return (client, tokens);
+    }
+
+    public static async Task<(HttpClient Client, Guid UserId)> ParticipantAsync(this ApiFactory factory, string role)
+    {
+        var (client, tokens) = await factory.SignedInClientAsync();
+        var catalogs = await factory.CatalogsAsync();
+        var personal = Personal(catalogs);
+        var skillId = catalogs[CatalogKinds.Skills][0];
+        var levelId = catalogs[CatalogKinds.SkillLevels][0];
+        var formatId = catalogs[CatalogKinds.Formats][0];
+        var availabilityId = catalogs[CatalogKinds.Availability][0];
+        if (role == Roles.Mentor)
+        {
+            var input = new MentorProfileInput(personal, catalogs[CatalogKinds.Positions][0], catalogs[CatalogKinds.Experience][0],
+                [new(skillId, levelId)], [catalogs[CatalogKinds.MentoringDirections][0]], formatId, availabilityId,
+                catalogs[CatalogKinds.PricingModels][0], "1500.00", true);
+            (await client.PutAsJsonAsync("/api/v1/me/mentor-profile", input)).EnsureSuccessStatusCode();
+        }
+        else
+        {
+            var input = new MenteeProfileInput(personal, [skillId], [new(skillId, levelId)], [catalogs[CatalogKinds.MenteeTasks][0]],
+                formatId, availabilityId, null, null,
+                [new(null, "Освоить ASP.NET Core и собрать учебный API", catalogs[CatalogKinds.GoalDeadlines][0], [])]);
+            (await client.PutAsJsonAsync("/api/v1/me/mentee-profile", input)).EnsureSuccessStatusCode();
+        }
+
+        var refreshed = await client.RefreshAsync(tokens.RefreshToken);
+        refreshed.EnsureSuccessStatusCode();
+        var current = await refreshed.ReadAsync<TokenPairDto>();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", current.AccessToken);
+        return (client, current.Account.Id);
     }
 
     public static async Task<Dictionary<string, List<Guid>>> CatalogsAsync(this ApiFactory factory)
