@@ -6,13 +6,15 @@ using Application.Chats;
 using Domain.Users;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.SignalR;
 
 namespace API.Chats;
 
 [ApiController]
 [Authorize(Roles = Roles.Mentee + "," + Roles.Mentor)]
 [Route("api/v1/conversations/{conversationId:guid}/messages")]
-public sealed class MessagesController(ConversationService service) : ControllerBase
+public sealed class MessagesController(ConversationService service, IHubContext<NotificationsHub, INotificationClient> hub,
+    ILogger<MessagesController> logger) : ControllerBase
 {
     [HttpPost]
     [ProducesResponseType<MessageResponse>(StatusCodes.Status201Created)]
@@ -26,10 +28,23 @@ public sealed class MessagesController(ConversationService service) : Controller
     {
         var result = await service.SendMessageAsync(conversationId, User.GetUserId(), input.ClientMessageId!.Value,
             input.Body, cancellationToken);
+        if (result is SendMessageResult.Created created)
+        {
+            var message = MessageResponse.From(created.Message);
+            try
+            {
+                await hub.Clients.Users(message.SenderId.ToString(), created.RecipientId.ToString()).MessageCreated(message);
+            }
+            catch (Exception)
+            {
+                logger.LogWarning("Не удалось доставить событие о сообщении {MessageId}.", message.Id);
+            }
+
+            return Created(Url.Action(nameof(Get), new { conversationId, messageId = message.Id })!, message);
+        }
+
         return result switch
         {
-            SendMessageResult.Created created => Created(Url.Action(nameof(Get), new { conversationId, messageId = created.Message.Id })!,
-                MessageResponse.From(created.Message)),
             SendMessageResult.Existing existing => Ok(MessageResponse.From(existing.Message)),
             SendMessageResult.ConversationNotFound => ConversationNotFound(),
             SendMessageResult.ClientIdReused => this.ProblemWithCode(StatusCodes.Status409Conflict, ErrorCodes.MessageIdReused,

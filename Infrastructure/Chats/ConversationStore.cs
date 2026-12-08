@@ -66,8 +66,15 @@ internal sealed class ConversationStore(AppDbContext db, PersonalProfileStore pr
             ? await db.Database.BeginTransactionAsync(cancellationToken)
             : null;
 
-        if (!await profiles.LockUserAsync(message.SenderId, cancellationToken)
-            || !await ConversationsFor(message.SenderId).AnyAsync(item => item.Id == message.ConversationId, cancellationToken))
+        if (!await profiles.LockUserAsync(message.SenderId, cancellationToken))
+        {
+            return new SendMessageResult.ConversationNotFound();
+        }
+
+        var recipientId = await ConversationsFor(message.SenderId).Where(item => item.Id == message.ConversationId)
+            .Select(item => item.MenteeId == message.SenderId ? (Guid?)item.MentorId : item.MenteeId)
+            .SingleOrDefaultAsync(cancellationToken);
+        if (recipientId is null)
         {
             return new SendMessageResult.ConversationNotFound();
         }
@@ -88,7 +95,7 @@ internal sealed class ConversationStore(AppDbContext db, PersonalProfileStore pr
             await transaction.CommitAsync(cancellationToken);
         }
 
-        return new SendMessageResult.Created(message);
+        return new SendMessageResult.Created(message, recipientId.Value);
     }
 
     public Task<ChatMessage?> FindMessageAsync(Guid conversationId, Guid messageId, Guid userId, CancellationToken cancellationToken) =>

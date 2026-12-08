@@ -17,7 +17,7 @@ public abstract record ListMessagesResult
 
 public abstract record SendMessageResult
 {
-    public sealed record Created(ChatMessage Message) : SendMessageResult;
+    public sealed record Created(ChatMessage Message, Guid RecipientId) : SendMessageResult;
 
     public sealed record Existing(ChatMessage Message) : SendMessageResult;
 
