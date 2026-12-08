@@ -11,17 +11,16 @@ public sealed record MentorshipRequestResponse(
     MentorshipRequestStatus Status,
     DateTimeOffset CreatedAt,
     DateTimeOffset? DecidedAt,
+    string? DecisionReason,
     Guid? MentorshipId)
 {
     public Guid? PreviousMentorshipId => null;
 
     public string? ReplacementReasonCode => null;
 
-    public string? DecisionReason => null;
-
     public static MentorshipRequestResponse From(MentorshipRequest request, Guid? mentorshipId) =>
         new(request.Id, request.MenteeId, request.MentorId, request.DurationMonths, request.Message,
-            request.Status, request.CreatedAt, request.DecidedAt, mentorshipId);
+            request.Status, request.CreatedAt, request.DecidedAt, request.DecisionReason, mentorshipId);
 }
 
 public sealed record MentorshipResponse(

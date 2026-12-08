@@ -47,25 +47,19 @@ public sealed class MentorshipRequestsController(MentorshipService service) : Co
         };
     }
 
+    [Authorize(Roles = Roles.Mentee + "," + Roles.Mentor)]
     [HttpGet]
     [ProducesResponseType<PageResponse<MentorshipRequestResponse>>(StatusCodes.Status200OK)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status400BadRequest)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status403Forbidden)]
     public async Task<ActionResult<PageResponse<MentorshipRequestResponse>>> List(
-        [FromQuery] MentorshipRequestDirection direction = MentorshipRequestDirection.Outgoing,
         [FromQuery] MentorshipRequestStatus? status = null,
         [FromQuery] [Range(PageResponse.MinLimit, PageResponse.MaxLimit)] int limit = PageResponse.DefaultLimit,
         [FromQuery] string? cursor = null,
         CancellationToken cancellationToken = default)
     {
-        var role = direction == MentorshipRequestDirection.Incoming ? Roles.Mentor : Roles.Mentee;
-        if (!User.IsInRole(role))
-        {
-            return this.ProblemWithCode(StatusCodes.Status403Forbidden, ErrorCodes.Forbidden,
-                "Заявки этого направления недоступны для вашей роли.");
-        }
-
+        var direction = User.IsInRole(Roles.Mentor) ? MentorshipRequestDirection.Incoming : MentorshipRequestDirection.Outgoing;
         var page = await service.ListRequestsAsync(User.GetUserId(), direction, status, limit, cursor, cancellationToken);
         return page is null
             ? this.ProblemWithCode(StatusCodes.Status400BadRequest, ErrorCodes.InvalidCursor, "Курсор повреждён или относится к другим фильтрам.")
@@ -102,6 +96,42 @@ public sealed class MentorshipRequestsController(MentorshipService service) : Co
                 ErrorCodes.InvalidTransition, "Заявка уже закрыта."),
             AcceptMentorshipRequestResult.ActiveMentorshipExists => ActiveMentorshipConflict(),
             _ => throw new InvalidOperationException($"Неизвестный результат принятия заявки: {result.GetType().Name}"),
+        };
+    }
+
+    [Authorize(Roles = Roles.Mentor)]
+    [HttpPost("{requestId:guid}/reject")]
+    [ProducesResponseType<MentorshipRequestResponse>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict)]
+    public Task<ActionResult<MentorshipRequestResponse>> Reject(Guid requestId, ReasonRequest input, CancellationToken cancellationToken) =>
+        CloseAsync(requestId, MentorshipRequestDirection.Incoming, input.Reason, cancellationToken);
+
+    [Authorize(Roles = Roles.Mentee)]
+    [HttpPost("{requestId:guid}/cancel")]
+    [ProducesResponseType<MentorshipRequestResponse>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict)]
+    public Task<ActionResult<MentorshipRequestResponse>> Cancel(Guid requestId, ReasonRequest input, CancellationToken cancellationToken) =>
+        CloseAsync(requestId, MentorshipRequestDirection.Outgoing, input.Reason, cancellationToken);
+
+    private async Task<ActionResult<MentorshipRequestResponse>> CloseAsync(Guid requestId,
+        MentorshipRequestDirection direction, string? reason, CancellationToken cancellationToken)
+    {
+        var result = await service.CloseRequestAsync(requestId, User.GetUserId(), direction, reason, cancellationToken);
+        return result switch
+        {
+            CloseMentorshipRequestResult.Closed closed => Ok(MentorshipRequestResponse.From(closed.Request, null)),
+            CloseMentorshipRequestResult.NotFound => RequestNotFound(),
+            CloseMentorshipRequestResult.InvalidTransition => this.ProblemWithCode(StatusCodes.Status409Conflict,
+                ErrorCodes.InvalidTransition, "Заявка уже закрыта."),
+            _ => throw new InvalidOperationException($"Неизвестный результат закрытия заявки: {result.GetType().Name}"),
         };
     }
 

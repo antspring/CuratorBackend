@@ -617,6 +617,11 @@ namespace Infrastructure.Persistence.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("decided_at");
 
+                    b.Property<string>("DecisionReason")
+                        .HasMaxLength(4000)
+                        .HasColumnType("character varying(4000)")
+                        .HasColumnName("decision_reason");
+
                     b.Property<short>("DurationMonths")
                         .HasColumnType("smallint")
                         .HasColumnName("duration_months");

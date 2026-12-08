@@ -9,6 +9,9 @@ public interface IMentorshipStore
     Task<AcceptMentorshipRequestResult> AcceptAsync(
         Guid requestId, Guid mentorId, DateTimeOffset now, CancellationToken cancellationToken);
 
+    Task<CloseMentorshipRequestResult> CloseRequestAsync(Guid requestId, Guid userId,
+        MentorshipRequestDirection direction, string? reason, DateTimeOffset now, CancellationToken cancellationToken);
+
     Task<MentorshipRequestSnapshot?> FindRequestAsync(Guid requestId, Guid userId, CancellationToken cancellationToken);
 
     Task<IReadOnlyList<MentorshipRequestSnapshot>> ListRequestsAsync(
@@ -16,4 +19,10 @@ public interface IMentorshipStore
         MentorshipRequestPosition? after, int limit, CancellationToken cancellationToken);
 
     Task<Mentorship?> FindMentorshipAsync(Guid mentorshipId, Guid userId, CancellationToken cancellationToken);
+
+    Task<CloseMentorshipResult> CloseMentorshipAsync(Guid mentorshipId, Guid userId, MentorshipEndReasonCode? reasonCode,
+        string? reason, DateTimeOffset now, CancellationToken cancellationToken);
+
+    Task<IReadOnlyList<Mentorship>> ListMentorshipsAsync(Guid userId, MentorshipStatus? status,
+        MentorshipPosition? after, int take, CancellationToken cancellationToken);
 }
