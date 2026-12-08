@@ -10,6 +10,13 @@ public interface IConversationStore
 
     Task<IReadOnlyList<Conversation>> ListAsync(Guid userId, ConversationPosition? after, int take,
         CancellationToken cancellationToken);
+
+    Task<SendMessageResult> SendMessageAsync(ChatMessage message, CancellationToken cancellationToken);
+
+    Task<ChatMessage?> FindMessageAsync(Guid conversationId, Guid messageId, Guid userId, CancellationToken cancellationToken);
+
+    Task<IReadOnlyList<ChatMessage>?> ListMessagesAsync(Guid conversationId, Guid userId, MessagePosition? after, int take,
+        CancellationToken cancellationToken);
 }
 
 public sealed record ConversationPosition(DateTimeOffset CreatedAt, Guid Id);
