@@ -1,12 +1,8 @@
 using System.Net;
-using System.Net.Http.Headers;
 using System.Net.Http.Json;
-using Domain.Catalogs;
 using Domain.Users;
 using Infrastructure.Persistence;
 using IntegrationTests.Infrastructure;
-using IntegrationTests.Mentees;
-using IntegrationTests.Mentors;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -20,9 +16,9 @@ public sealed class MentorshipRequestsTests(ApiFactory factory) : IClassFixture<
     [Fact]
     public async Task Accept_ConcurrentCallsCreateOnePairAndOnlyParticipantsCanReadIt()
     {
-        var (mentee, menteeId) = await ParticipantAsync(Roles.Mentee);
-        var (mentor, mentorId) = await ParticipantAsync(Roles.Mentor);
-        var (otherMentor, _) = await ParticipantAsync(Roles.Mentor);
+        var (mentee, menteeId) = await factory.ParticipantAsync(Roles.Mentee);
+        var (mentor, mentorId) = await factory.ParticipantAsync(Roles.Mentor);
+        var (otherMentor, _) = await factory.ParticipantAsync(Roles.Mentor);
 
         var sends = await Task.WhenAll(
             mentee.PostAsJsonAsync(RequestsPath, new { mentorId, durationMonths = 3 }),
@@ -72,9 +68,9 @@ public sealed class MentorshipRequestsTests(ApiFactory factory) : IClassFixture<
     [Fact]
     public async Task List_ScopesRequestsAndBindsCursorToFilters()
     {
-        var (mentee, _) = await ParticipantAsync(Roles.Mentee);
-        var (mentor, mentorId) = await ParticipantAsync(Roles.Mentor);
-        var (_, otherMentorId) = await ParticipantAsync(Roles.Mentor);
+        var (mentee, _) = await factory.ParticipantAsync(Roles.Mentee);
+        var (mentor, mentorId) = await factory.ParticipantAsync(Roles.Mentor);
+        var (_, otherMentorId) = await factory.ParticipantAsync(Roles.Mentor);
         var incomingRequest = await mentee.PostAsJsonAsync(RequestsPath, new { mentorId, durationMonths = 1 });
         incomingRequest.EnsureSuccessStatusCode();
         var expected = await incomingRequest.ReadAsync<RequestDto>();
@@ -99,8 +95,8 @@ public sealed class MentorshipRequestsTests(ApiFactory factory) : IClassFixture<
     [Fact]
     public async Task Send_RequiresProfilesAndValidRequestData()
     {
-        var (mentee, menteeId) = await ParticipantAsync(Roles.Mentee);
-        var (mentor, mentorId) = await ParticipantAsync(Roles.Mentor);
+        var (mentee, menteeId) = await factory.ParticipantAsync(Roles.Mentee);
+        var (mentor, mentorId) = await factory.ParticipantAsync(Roles.Mentor);
         var (newUser, _) = await factory.SignedInClientAsync();
         var input = new { mentorId, durationMonths = 1 };
 
@@ -123,9 +119,9 @@ public sealed class MentorshipRequestsTests(ApiFactory factory) : IClassFixture<
     [InlineData("cancel", "cancelled")]
     public async Task Close_OnlyAuthorizedParticipantCanCloseAndRetryPreservesDecision(string action, string status)
     {
-        var (mentee, _) = await ParticipantAsync(Roles.Mentee);
-        var (mentor, mentorId) = await ParticipantAsync(Roles.Mentor);
-        var (outsider, _) = await ParticipantAsync(action == "reject" ? Roles.Mentor : Roles.Mentee);
+        var (mentee, _) = await factory.ParticipantAsync(Roles.Mentee);
+        var (mentor, mentorId) = await factory.ParticipantAsync(Roles.Mentor);
+        var (outsider, _) = await factory.ParticipantAsync(action == "reject" ? Roles.Mentor : Roles.Mentee);
         var response = await mentee.PostAsJsonAsync(RequestsPath, new { mentorId, durationMonths = 3 });
         Assert.Equal(HttpStatusCode.Created, response.StatusCode);
         var path = response.Headers.Location!.ToString();
@@ -160,8 +156,8 @@ public sealed class MentorshipRequestsTests(ApiFactory factory) : IClassFixture<
     [Fact]
     public async Task AcceptAndCancel_ConcurrentCallsRecordOnlyOneDecision()
     {
-        var (mentee, _) = await ParticipantAsync(Roles.Mentee);
-        var (mentor, mentorId) = await ParticipantAsync(Roles.Mentor);
+        var (mentee, _) = await factory.ParticipantAsync(Roles.Mentee);
+        var (mentor, mentorId) = await factory.ParticipantAsync(Roles.Mentor);
         var response = await mentee.PostAsJsonAsync(RequestsPath, new { mentorId, durationMonths = 3 });
         Assert.Equal(HttpStatusCode.Created, response.StatusCode);
         var path = response.Headers.Location!.ToString();
@@ -182,9 +178,9 @@ public sealed class MentorshipRequestsTests(ApiFactory factory) : IClassFixture<
     [Fact]
     public async Task ListMentorships_ReturnsOnlyOwnPairsAndScopesCursor()
     {
-        var (mentee, _) = await ParticipantAsync(Roles.Mentee);
-        var (mentor, mentorId) = await ParticipantAsync(Roles.Mentor);
-        var (otherMentor, otherMentorId) = await ParticipantAsync(Roles.Mentor);
+        var (mentee, _) = await factory.ParticipantAsync(Roles.Mentee);
+        var (mentor, mentorId) = await factory.ParticipantAsync(Roles.Mentor);
+        var (otherMentor, otherMentorId) = await factory.ParticipantAsync(Roles.Mentor);
         var (outsider, _) = await factory.SignedInClientAsync();
         var first = await CreatePairAsync(mentee, mentor, mentorId);
         var latest = await CreatePairAsync(mentee, otherMentor, otherMentorId);
@@ -216,9 +212,9 @@ public sealed class MentorshipRequestsTests(ApiFactory factory) : IClassFixture<
     [InlineData("terminate", "terminated")]
     public async Task CloseMentorship_OnlyParticipantsCanCloseAndOriginalDecisionIsPreserved(string action, string status)
     {
-        var (mentee, _) = await ParticipantAsync(Roles.Mentee);
-        var (mentor, mentorId) = await ParticipantAsync(Roles.Mentor);
-        var (outsider, _) = await ParticipantAsync(Roles.Mentor);
+        var (mentee, _) = await factory.ParticipantAsync(Roles.Mentee);
+        var (mentor, mentorId) = await factory.ParticipantAsync(Roles.Mentor);
+        var (outsider, _) = await factory.ParticipantAsync(Roles.Mentor);
         var pair = await CreatePairAsync(mentee, mentor, mentorId);
         var path = $"{MentorshipsPath}/{pair.Id}";
         var closePath = $"{path}/{action}";
@@ -264,8 +260,8 @@ public sealed class MentorshipRequestsTests(ApiFactory factory) : IClassFixture<
     [Fact]
     public async Task CloseMentorship_ConcurrentDifferentTransitionsSaveOnlyOneDecision()
     {
-        var (mentee, _) = await ParticipantAsync(Roles.Mentee);
-        var (mentor, mentorId) = await ParticipantAsync(Roles.Mentor);
+        var (mentee, _) = await factory.ParticipantAsync(Roles.Mentee);
+        var (mentor, mentorId) = await factory.ParticipantAsync(Roles.Mentor);
         var pair = await CreatePairAsync(mentee, mentor, mentorId);
         var path = $"{MentorshipsPath}/{pair.Id}";
 
@@ -288,37 +284,6 @@ public sealed class MentorshipRequestsTests(ApiFactory factory) : IClassFixture<
         var accepted = await mentor.PostAsync($"{request.Headers.Location}/accept", null);
         accepted.EnsureSuccessStatusCode();
         return (await accepted.ReadAsync<AcceptanceDto>()).Mentorship;
-    }
-
-    private async Task<(HttpClient Client, Guid UserId)> ParticipantAsync(string role)
-    {
-        var (client, tokens) = await factory.SignedInClientAsync();
-        var catalogs = await factory.CatalogsAsync();
-        var personal = ProfileTestData.Personal(catalogs);
-        var skillId = catalogs[CatalogKinds.Skills][0];
-        var levelId = catalogs[CatalogKinds.SkillLevels][0];
-        var formatId = catalogs[CatalogKinds.Formats][0];
-        var availabilityId = catalogs[CatalogKinds.Availability][0];
-        if (role == Roles.Mentor)
-        {
-            var input = new MentorProfileInput(personal, catalogs[CatalogKinds.Positions][0], catalogs[CatalogKinds.Experience][0],
-                [new(skillId, levelId)], [catalogs[CatalogKinds.MentoringDirections][0]], formatId, availabilityId,
-                catalogs[CatalogKinds.PricingModels][0], "1500.00", true);
-            (await client.PutAsJsonAsync("/api/v1/me/mentor-profile", input)).EnsureSuccessStatusCode();
-        }
-        else
-        {
-            var input = new MenteeProfileInput(personal, [skillId], [new(skillId, levelId)], [catalogs[CatalogKinds.MenteeTasks][0]],
-                formatId, availabilityId, null, null,
-                [new(null, "Освоить ASP.NET Core и собрать учебный API", catalogs[CatalogKinds.GoalDeadlines][0], [])]);
-            (await client.PutAsJsonAsync("/api/v1/me/mentee-profile", input)).EnsureSuccessStatusCode();
-        }
-
-        var refreshed = await client.RefreshAsync(tokens.RefreshToken);
-        refreshed.EnsureSuccessStatusCode();
-        var current = await refreshed.ReadAsync<TokenPairDto>();
-        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", current.AccessToken);
-        return (client, current.Account.Id);
     }
 
     private static async Task AssertProblemAsync(HttpResponseMessage response, HttpStatusCode status, string code)
