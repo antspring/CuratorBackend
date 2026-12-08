@@ -211,6 +211,76 @@ public sealed class MentorshipRequestsTests(ApiFactory factory) : IClassFixture<
         Assert.Equal(HttpStatusCode.Unauthorized, (await factory.CreateClient().GetAsync(MentorshipsPath)).StatusCode);
     }
 
+    [Theory]
+    [InlineData("complete", "completed")]
+    [InlineData("terminate", "terminated")]
+    public async Task CloseMentorship_OnlyParticipantsCanCloseAndOriginalDecisionIsPreserved(string action, string status)
+    {
+        var (mentee, _) = await ParticipantAsync(Roles.Mentee);
+        var (mentor, mentorId) = await ParticipantAsync(Roles.Mentor);
+        var (outsider, _) = await ParticipantAsync(Roles.Mentor);
+        var pair = await CreatePairAsync(mentee, mentor, mentorId);
+        var path = $"{MentorshipsPath}/{pair.Id}";
+        var closePath = $"{path}/{action}";
+        const string reason = "Завершили работу над проектом.";
+        var terminationInput = new { reasonCode = "goals_changed", reason };
+        var terminate = action == "terminate";
+        object input = terminate ? terminationInput : new { reason };
+        var actor = terminate ? mentee : mentor;
+        var partner = terminate ? mentor : mentee;
+
+        Assert.Equal(HttpStatusCode.Unauthorized,
+            (await factory.CreateClient().PostAsJsonAsync(closePath, input)).StatusCode);
+        await AssertProblemAsync(await outsider.PostAsJsonAsync(closePath, input), HttpStatusCode.NotFound, "resource_not_found");
+        if (terminate)
+        {
+            await ProfileTestData.AssertFieldErrorAsync(
+                await actor.PostAsJsonAsync(closePath, new { reason }), "reasonCode");
+        }
+
+        var response = await actor.PostAsJsonAsync(closePath, input);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var closed = await response.ReadAsync<MentorshipDto>();
+        Assert.Equal(pair.Id, closed.Id);
+        Assert.Equal(status, closed.Status);
+        Assert.True(closed.EndedAt >= pair.StartsAt);
+        Assert.Equal(terminate ? terminationInput.reasonCode : null, closed.EndReasonCode);
+        Assert.Equal(reason, closed.EndReason);
+
+        const string newReason = "Другая причина.";
+        object repeatInput = terminate ? new { reasonCode = "other", reason = newReason } : new { reason = newReason };
+        var repeated = await partner.PostAsJsonAsync(closePath, repeatInput);
+        Assert.Equal(HttpStatusCode.OK, repeated.StatusCode);
+        Assert.Equal(closed, await repeated.ReadAsync<MentorshipDto>());
+        var otherAction = terminate ? "complete" : "terminate";
+        object otherInput = terminate ? new { reason } : terminationInput;
+        await AssertProblemAsync(await partner.PostAsJsonAsync($"{path}/{otherAction}", otherInput),
+            HttpStatusCode.Conflict, "invalid_transition");
+        Assert.Equal(closed, await partner.GetFromJsonAsync<MentorshipDto>(path));
+        var page = await actor.GetFromJsonAsync<MentorshipPageDto>($"{MentorshipsPath}?status={status}");
+        Assert.Equal(closed, Assert.Single(page!.Items));
+    }
+
+    [Fact]
+    public async Task CloseMentorship_ConcurrentDifferentTransitionsSaveOnlyOneDecision()
+    {
+        var (mentee, _) = await ParticipantAsync(Roles.Mentee);
+        var (mentor, mentorId) = await ParticipantAsync(Roles.Mentor);
+        var pair = await CreatePairAsync(mentee, mentor, mentorId);
+        var path = $"{MentorshipsPath}/{pair.Id}";
+
+        var responses = await Task.WhenAll(
+            mentor.PostAsJsonAsync($"{path}/complete", new { reason = "Цель достигнута." }),
+            mentee.PostAsJsonAsync($"{path}/terminate", new { reasonCode = "goals_changed" }));
+
+        var winner = Assert.Single(responses, response => response.StatusCode == HttpStatusCode.OK);
+        var conflict = Assert.Single(responses, response => response != winner);
+        await AssertProblemAsync(conflict, HttpStatusCode.Conflict, "invalid_transition");
+        var closed = await winner.ReadAsync<MentorshipDto>();
+        Assert.Equal(winner == responses[0] ? "completed" : "terminated", closed.Status);
+        Assert.Equal(closed, await mentee.GetFromJsonAsync<MentorshipDto>(path));
+    }
+
     private static async Task<MentorshipDto> CreatePairAsync(HttpClient mentee, HttpClient mentor, Guid mentorId)
     {
         var request = await mentee.PostAsJsonAsync(RequestsPath, new { mentorId, durationMonths = 3 });
@@ -261,7 +331,7 @@ public sealed class MentorshipRequestsTests(ApiFactory factory) : IClassFixture<
         DateTimeOffset? DecidedAt, Guid? MentorshipId, string? DecisionReason);
 
     private sealed record MentorshipDto(Guid Id, Guid RequestId, Guid MenteeId, Guid MentorId, string Status,
-        DateTimeOffset StartsAt, DateTimeOffset PlannedEndsAt);
+        DateTimeOffset StartsAt, DateTimeOffset PlannedEndsAt, DateTimeOffset? EndedAt, string? EndReasonCode, string? EndReason);
 
     private sealed record RequestPageDto(RequestDto[] Items, string? NextCursor);
 
