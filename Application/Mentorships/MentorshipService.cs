@@ -22,6 +22,10 @@ public sealed class MentorshipService(IMentorshipStore store, TimeProvider timeP
     public Task<Mentorship?> FindMentorshipAsync(Guid mentorshipId, Guid userId, CancellationToken cancellationToken) =>
         store.FindMentorshipAsync(mentorshipId, userId, cancellationToken);
 
+    public Task<CloseMentorshipResult> CloseMentorshipAsync(Guid mentorshipId, Guid userId, MentorshipEndReasonCode? reasonCode,
+        string? reason, CancellationToken cancellationToken) =>
+        store.CloseMentorshipAsync(mentorshipId, userId, reasonCode, reason, CurrentTime(), cancellationToken);
+
     public async Task<MentorshipPage?> ListMentorshipsAsync(Guid userId, MentorshipStatus? status,
         int limit, string? cursor, CancellationToken cancellationToken)
     {

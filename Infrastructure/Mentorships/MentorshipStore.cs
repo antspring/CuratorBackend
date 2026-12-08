@@ -148,6 +148,38 @@ internal sealed class MentorshipStore(AppDbContext db, PersonalProfileStore prof
     public Task<Mentorship?> FindMentorshipAsync(Guid mentorshipId, Guid userId, CancellationToken cancellationToken) =>
         MentorshipsFor(userId).SingleOrDefaultAsync(mentorship => mentorship.Id == mentorshipId, cancellationToken);
 
+    public async Task<CloseMentorshipResult> CloseMentorshipAsync(Guid mentorshipId, Guid userId,
+        MentorshipEndReasonCode? reasonCode, string? reason, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        await using var transaction = Transaction.Current is null
+            ? await db.Database.BeginTransactionAsync(cancellationToken)
+            : null;
+
+        var query = MentorshipsFor(userId).Where(mentorship => mentorship.Id == mentorshipId);
+        var menteeId = await query.Select(mentorship => (Guid?)mentorship.MenteeId).SingleOrDefaultAsync(cancellationToken);
+        var mentorship = menteeId is { } participantId && await profiles.LockUserAsync(participantId, cancellationToken)
+            ? await query.AsTracking().SingleOrDefaultAsync(cancellationToken)
+            : null;
+        if (mentorship is null)
+        {
+            return new CloseMentorshipResult.NotFound();
+        }
+
+        var closed = reasonCode is { } code ? mentorship.TryTerminate(now, code, reason) : mentorship.TryComplete(now, reason);
+        if (!closed)
+        {
+            return new CloseMentorshipResult.InvalidTransition();
+        }
+
+        await db.SaveChangesAsync(cancellationToken);
+        if (transaction is not null)
+        {
+            await transaction.CommitAsync(cancellationToken);
+        }
+
+        return new CloseMentorshipResult.Closed(mentorship);
+    }
+
     public async Task<IReadOnlyList<Mentorship>> ListMentorshipsAsync(Guid userId, MentorshipStatus? status,
         MentorshipPosition? after, int take, CancellationToken cancellationToken)
     {
