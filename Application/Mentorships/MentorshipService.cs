@@ -22,6 +22,14 @@ public sealed class MentorshipService(IMentorshipStore store, TimeProvider timeP
     public Task<Mentorship?> FindMentorshipAsync(Guid mentorshipId, Guid userId, CancellationToken cancellationToken) =>
         store.FindMentorshipAsync(mentorshipId, userId, cancellationToken);
 
+    public async Task<IReadOnlyList<AvailabilityInterval>?> GetAvailabilityAsync(Guid mentorshipId, Guid userId,
+        DateTimeOffset from, DateTimeOffset to, CancellationToken cancellationToken)
+    {
+        var range = new ScheduleRange(from, to);
+        var schedule = await store.FindScheduleAsync(mentorshipId, userId, range.From, range.To, cancellationToken);
+        return schedule is null ? null : MentorshipAvailability.FindFree(schedule, range.From, range.To);
+    }
+
     public Task<CloseMentorshipResult> CloseMentorshipAsync(Guid mentorshipId, Guid userId, MentorshipEndReasonCode? reasonCode,
         string? reason, CancellationToken cancellationToken) =>
         store.CloseMentorshipAsync(mentorshipId, userId, reasonCode, reason, CurrentTime(), cancellationToken);

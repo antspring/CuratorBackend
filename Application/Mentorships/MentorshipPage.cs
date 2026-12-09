@@ -13,4 +13,6 @@ public abstract record CloseMentorshipResult
     public sealed record NotFound : CloseMentorshipResult;
 
     public sealed record InvalidTransition : CloseMentorshipResult;
+
+    public sealed record ScheduledMeetingsExist : CloseMentorshipResult;
 }

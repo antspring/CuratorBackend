@@ -17,6 +17,8 @@ public static class ErrorCodes
     public const string RequestExists = "request_exists";
     public const string ActiveMentorshipExists = "active_mentorship_exists";
     public const string InvalidTransition = "invalid_transition";
+    public const string ScheduleConflict = "schedule_conflict";
+    public const string ScheduledMeetingsExist = "scheduled_meetings_exist";
     public const string MessageIdReused = "message_id_reused";
     public const string FileTooLarge = "file_too_large";
     public const string UnsupportedMediaType = "unsupported_media_type";

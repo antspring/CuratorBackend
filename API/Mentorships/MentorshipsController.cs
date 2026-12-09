@@ -40,6 +40,18 @@ public sealed class MentorshipsController(MentorshipService service) : Controlle
             : Ok(MentorshipResponse.From(mentorship));
     }
 
+    [HttpGet("{mentorshipId:guid}/availability")]
+    [ProducesResponseType<MentorshipAvailabilityResponse>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<MentorshipAvailabilityResponse>> GetAvailability(Guid mentorshipId,
+        [FromQuery, Required] DateTimeOffset? from, [FromQuery, Required] DateTimeOffset? to, CancellationToken cancellationToken)
+    {
+        var items = await service.GetAvailabilityAsync(mentorshipId, User.GetUserId(), from!.Value, to!.Value, cancellationToken);
+        return items is null ? MentorshipNotFound() : Ok(new MentorshipAvailabilityResponse(items));
+    }
+
     [HttpPost("{mentorshipId:guid}/complete")]
     [ProducesResponseType<MentorshipResponse>(StatusCodes.Status200OK)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status400BadRequest)]
@@ -70,6 +82,8 @@ public sealed class MentorshipsController(MentorshipService service) : Controlle
             CloseMentorshipResult.NotFound => MentorshipNotFound(),
             CloseMentorshipResult.InvalidTransition => this.ProblemWithCode(StatusCodes.Status409Conflict,
                 ErrorCodes.InvalidTransition, "Наставническая пара уже закрыта."),
+            CloseMentorshipResult.ScheduledMeetingsExist => this.ProblemWithCode(StatusCodes.Status409Conflict,
+                ErrorCodes.ScheduledMeetingsExist, "Сначала отмените или закройте запланированные встречи пары."),
             _ => throw new InvalidOperationException($"Неизвестный результат закрытия пары: {result.GetType().Name}"),
         };
     }
