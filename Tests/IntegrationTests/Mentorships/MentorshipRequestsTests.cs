@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using Domain.Meetings;
 using Domain.Users;
 using Infrastructure.Persistence;
 using IntegrationTests.Infrastructure;
@@ -328,6 +329,121 @@ public sealed class MentorshipRequestsTests(ApiFactory factory) : IClassFixture<
         Assert.Equal(expected, result!.Items);
     }
 
+    [Fact]
+    public async Task Meetings_ScheduleInSharedHoursAndKeepHistory()
+    {
+        var (mentee, menteeId) = await factory.ParticipantAsync(Roles.Mentee);
+        var (mentor, mentorId) = await factory.ParticipantAsync(Roles.Mentor);
+        var (outsider, _) = await factory.ParticipantAsync(Roles.Mentee);
+        var pair = await CreatePairAsync(mentee, mentor, mentorId);
+        var closedPair = await CreatePairAsync(outsider, mentor, mentorId);
+        var pairPath = $"{MentorshipsPath}/{pair.Id}";
+        var path = $"{pairPath}/meetings";
+        var empty = await mentor.GetFromJsonAsync<MeetingPageDto>(path);
+        Assert.Empty(empty!.Items);
+        var startsAt = new DateTimeOffset(DateTime.UtcNow.Date.AddDays(2).AddHours(10), TimeSpan.Zero);
+        var endsAt = startsAt.AddHours(1);
+        var day = startsAt.DayOfWeek.ToString().ToLowerInvariant();
+        var input = new { startsAt, endsAt, locationOrUrl = "https://video.example.test/session" };
+
+        await AssertProblemAsync(await mentee.PostAsJsonAsync(path, input), HttpStatusCode.Conflict, "schedule_conflict");
+        await SetAvailabilityAsync(mentee, "mentee", [day], "09:00", "13:00", "UTC");
+        await SetAvailabilityAsync(mentor, "mentor", [day], "10:00", "12:00", "UTC");
+        await AssertProblemAsync(await outsider.PostAsJsonAsync(path, input), HttpStatusCode.NotFound, "resource_not_found");
+        await ProfileTestData.AssertFieldErrorAsync(
+            await mentor.PostAsJsonAsync(path, new { startsAt, endsAt = startsAt }), "endsAt");
+        await ProfileTestData.AssertFieldErrorAsync(await mentor.PostAsJsonAsync(path,
+            new { startsAt = startsAt.AddDays(-3), endsAt = endsAt.AddDays(-3) }), "startsAt");
+        await AssertProblemAsync(await mentor.PostAsJsonAsync(path, new { startsAt = startsAt.AddMinutes(-30), endsAt }),
+            HttpStatusCode.Conflict, "schedule_conflict");
+
+        var response = await mentee.PostAsJsonAsync(path, input);
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        var meeting = await response.ReadAsync<MeetingDto>();
+        var location = $"/api/v1/meetings/{meeting.Id}";
+        Assert.Equal(location, response.Headers.Location?.OriginalString);
+        Assert.Equal(pair.Id, meeting.MentorshipId);
+        Assert.Equal(menteeId, meeting.CreatedBy);
+        Assert.Equal("scheduled", meeting.Status);
+        Assert.Equal(input.locationOrUrl, meeting.LocationOrUrl);
+        Assert.Equal(startsAt, meeting.StartsAt);
+        Assert.Equal(endsAt, meeting.EndsAt);
+        Assert.Equal(meeting, await mentor.GetFromJsonAsync<MeetingDto>(location));
+        await AssertProblemAsync(await outsider.GetAsync(location), HttpStatusCode.NotFound, "resource_not_found");
+        await AssertProblemAsync(await outsider.GetAsync(path), HttpStatusCode.NotFound, "resource_not_found");
+
+        await using var scope = factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var history = await db.MeetingHistory.SingleAsync(item => item.MeetingId == meeting.Id);
+        Assert.Equal(MeetingEventType.Scheduled, history.EventType);
+        Assert.Equal(menteeId, history.ChangedBy);
+        Assert.Equal(meeting.CreatedAt, history.ChangedAt);
+
+        var adjacent = await mentor.PostAsJsonAsync(path, new { startsAt = endsAt, endsAt = endsAt.AddHours(1) });
+        Assert.Equal(HttpStatusCode.Created, adjacent.StatusCode);
+        var page = (await mentee.GetFromJsonAsync<MeetingPageDto>($"{path}?limit=1"))!;
+        Assert.Equal(await adjacent.ReadAsync<MeetingDto>(), Assert.Single(page.Items));
+        var cursor = Uri.EscapeDataString(Assert.IsType<string>(page.NextCursor));
+        var next = (await mentee.GetFromJsonAsync<MeetingPageDto>($"{path}?cursor={cursor}"))!;
+        Assert.Equal(meeting, Assert.Single(next.Items));
+        await AssertProblemAsync(await mentor.GetAsync($"{path}?cursor={cursor}"), HttpStatusCode.BadRequest, "invalid_cursor");
+
+        await AssertProblemAsync(await mentee.PostAsJsonAsync($"{pairPath}/complete", new { }),
+            HttpStatusCode.Conflict, "scheduled_meetings_exist");
+        await AssertProblemAsync(await mentor.PostAsJsonAsync($"{pairPath}/terminate", new { reasonCode = "other" }),
+            HttpStatusCode.Conflict, "scheduled_meetings_exist");
+
+        var closedPairPath = $"{MentorshipsPath}/{closedPair.Id}";
+        Assert.Equal(HttpStatusCode.OK, (await outsider.PostAsJsonAsync($"{closedPairPath}/complete", new { })).StatusCode);
+        await AssertProblemAsync(await outsider.PostAsJsonAsync($"{closedPairPath}/meetings", input),
+            HttpStatusCode.Conflict, "invalid_transition");
+    }
+
+    [Fact]
+    public async Task Meetings_ConcurrentBookingsAcrossPairsReserveSharedParticipantsTime()
+    {
+        var (firstMentee, _) = await factory.ParticipantAsync(Roles.Mentee);
+        var (secondMentee, _) = await factory.ParticipantAsync(Roles.Mentee);
+        var (mentor, mentorId) = await factory.ParticipantAsync(Roles.Mentor);
+        var (otherMentor, otherMentorId) = await factory.ParticipantAsync(Roles.Mentor);
+        var first = await CreatePairAsync(firstMentee, mentor, mentorId);
+        var second = await CreatePairAsync(secondMentee, mentor, mentorId);
+        var third = await CreatePairAsync(firstMentee, otherMentor, otherMentorId);
+        var startsAt = new DateTimeOffset(DateTime.UtcNow.Date.AddDays(2).AddHours(10), TimeSpan.Zero);
+        var endsAt = startsAt.AddHours(1);
+        var days = new[] { startsAt.DayOfWeek.ToString().ToLowerInvariant() };
+        await SetAvailabilityAsync(firstMentee, "mentee", days, "09:00", "12:00", "UTC");
+        await SetAvailabilityAsync(secondMentee, "mentee", days, "09:00", "12:00", "UTC");
+        await SetAvailabilityAsync(mentor, "mentor", days, "09:00", "12:00", "UTC");
+        await SetAvailabilityAsync(otherMentor, "mentor", days, "09:00", "12:00", "UTC");
+        var input = new { startsAt, endsAt };
+
+        var responses = await Task.WhenAll(
+            firstMentee.PostAsJsonAsync($"{MentorshipsPath}/{first.Id}/meetings", input),
+            secondMentee.PostAsJsonAsync($"{MentorshipsPath}/{second.Id}/meetings", input));
+
+        var created = Assert.Single(responses, response => response.StatusCode == HttpStatusCode.Created);
+        await AssertProblemAsync(Assert.Single(responses, response => response != created),
+            HttpStatusCode.Conflict, "schedule_conflict");
+
+        var followUpEndsAt = endsAt.AddMinutes(30);
+        var followUp = await firstMentee.PostAsJsonAsync($"{MentorshipsPath}/{first.Id}/meetings",
+            new { startsAt = endsAt, endsAt = followUpEndsAt });
+        Assert.Equal(HttpStatusCode.Created, followUp.StatusCode);
+        var thirdPath = $"{MentorshipsPath}/{third.Id}";
+        await AssertProblemAsync(await otherMentor.PostAsJsonAsync($"{thirdPath}/meetings",
+                new { startsAt = endsAt.AddMinutes(15), endsAt = endsAt.AddHours(1) }),
+            HttpStatusCode.Conflict, "schedule_conflict");
+
+        var losingPair = created == responses[0] ? second : first;
+        var mentorAvailability = await mentor.GetFromJsonAsync<AvailabilityDto>(
+            $"{MentorshipsPath}/{losingPair.Id}/availability?from={startsAt.AddHours(-1):yyyy-MM-ddTHH:mm:ss}Z&to={endsAt.AddHours(1):yyyy-MM-ddTHH:mm:ss}Z");
+        Assert.Equal([new(startsAt.AddHours(-1), startsAt), new(followUpEndsAt, endsAt.AddHours(1))], mentorAvailability!.Items);
+        var availability = await otherMentor.GetFromJsonAsync<AvailabilityDto>(
+            $"{thirdPath}/availability?from={endsAt:yyyy-MM-ddTHH:mm:ss}Z&to={endsAt.AddHours(1):yyyy-MM-ddTHH:mm:ss}Z");
+        Assert.Equal(new IntervalDto(followUpEndsAt, endsAt.AddHours(1)), Assert.Single(availability!.Items));
+    }
+
     private static async Task SetAvailabilityAsync(HttpClient client, string role, string[] days, string startTime,
         string endTime, string timeZoneId)
     {
@@ -364,6 +480,11 @@ public sealed class MentorshipRequestsTests(ApiFactory factory) : IClassFixture<
     private sealed record AvailabilityDto(IntervalDto[] Items);
 
     private sealed record IntervalDto(DateTimeOffset StartsAt, DateTimeOffset EndsAt);
+
+    private sealed record MeetingDto(Guid Id, Guid MentorshipId, Guid CreatedBy, DateTimeOffset StartsAt, DateTimeOffset EndsAt,
+        string? LocationOrUrl, string Status, DateTimeOffset CreatedAt);
+
+    private sealed record MeetingPageDto(MeetingDto[] Items, string? NextCursor);
 
     private sealed record AcceptanceDto(RequestDto Request, MentorshipDto Mentorship);
 }
