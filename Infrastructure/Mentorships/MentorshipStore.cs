@@ -1,5 +1,6 @@
 using System.Transactions;
 using Application.Mentorships;
+using Domain.Meetings;
 using Domain.Mentorships;
 using Infrastructure.Persistence;
 using Infrastructure.Profiles;
@@ -148,13 +149,30 @@ internal sealed class MentorshipStore(AppDbContext db, PersonalProfileStore prof
     public Task<Mentorship?> FindMentorshipAsync(Guid mentorshipId, Guid userId, CancellationToken cancellationToken) =>
         MentorshipsFor(userId).SingleOrDefaultAsync(mentorship => mentorship.Id == mentorshipId, cancellationToken);
 
-    public Task<ParticipantSchedules?> FindSchedulesAsync(Guid mentorshipId, Guid userId, CancellationToken cancellationToken) =>
-        (from mentorship in MentorshipsFor(userId)
-         join mentee in db.MenteeProfiles on mentorship.MenteeId equals mentee.UserId
-         join mentor in db.MentorProfiles on mentorship.MentorId equals mentor.UserId
-         where mentorship.Id == mentorshipId
-         select new ParticipantSchedules(mentee.Availability, mentor.Availability))
-        .SingleOrDefaultAsync(cancellationToken);
+    public async Task<MentorshipSchedule?> FindScheduleAsync(Guid mentorshipId, Guid userId, DateTimeOffset rangeStart, DateTimeOffset rangeEnd,
+        CancellationToken cancellationToken)
+    {
+        var context = await (from mentorship in MentorshipsFor(userId)
+                             join mentee in db.MenteeProfiles on mentorship.MenteeId equals mentee.UserId
+                             join mentor in db.MentorProfiles on mentorship.MentorId equals mentor.UserId
+                             where mentorship.Id == mentorshipId
+                             select new { mentorship.MenteeId, mentorship.MentorId, Mentee = mentee.Availability, Mentor = mentor.Availability })
+            .SingleOrDefaultAsync(cancellationToken);
+        if (context is null)
+        {
+            return null;
+        }
+
+        var busy = await (from meeting in db.Meetings
+                          join mentorship in db.Mentorships on meeting.MentorshipId equals mentorship.Id
+                          where (mentorship.MenteeId == context.MenteeId || mentorship.MentorId == context.MentorId)
+                              && meeting.Status == MeetingStatus.Scheduled && meeting.StartsAt < rangeEnd && meeting.EndsAt > rangeStart
+                          orderby meeting.StartsAt
+                          select new AvailabilityInterval(meeting.StartsAt, meeting.EndsAt))
+            .ToListAsync(cancellationToken);
+
+        return new MentorshipSchedule(new ParticipantSchedules(context.Mentee, context.Mentor), busy);
+    }
 
     public async Task<CloseMentorshipResult> CloseMentorshipAsync(Guid mentorshipId, Guid userId,
         MentorshipEndReasonCode? reasonCode, string? reason, DateTimeOffset now, CancellationToken cancellationToken)
@@ -171,6 +189,12 @@ internal sealed class MentorshipStore(AppDbContext db, PersonalProfileStore prof
         if (mentorship is null)
         {
             return new CloseMentorshipResult.NotFound();
+        }
+
+        if (mentorship.Status == MentorshipStatus.Active && await db.Meetings.AnyAsync(
+            meeting => meeting.MentorshipId == mentorshipId && meeting.Status == MeetingStatus.Scheduled, cancellationToken))
+        {
+            return new CloseMentorshipResult.ScheduledMeetingsExist();
         }
 
         var closed = reasonCode is { } code ? mentorship.TryTerminate(now, code, reason) : mentorship.TryComplete(now, reason);

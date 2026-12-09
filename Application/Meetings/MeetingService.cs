@@ -1,0 +1,46 @@
+using Application.Common;
+using Domain.Meetings;
+
+namespace Application.Meetings;
+
+public sealed class MeetingService(IMeetingStore store)
+{
+    public Task<CreateMeetingResult> CreateAsync(Guid mentorshipId, Guid userId, DateTimeOffset startsAt, DateTimeOffset endsAt,
+        string? locationOrUrl, CancellationToken cancellationToken) =>
+        store.CreateAsync(mentorshipId, userId, startsAt, endsAt, locationOrUrl, cancellationToken);
+
+    public Task<Meeting?> FindAsync(Guid meetingId, Guid userId, CancellationToken cancellationToken) =>
+        store.FindAsync(meetingId, userId, cancellationToken);
+
+    public async Task<ListMeetingsResult> ListAsync(Guid mentorshipId, Guid userId, int limit, string? cursor,
+        CancellationToken cancellationToken)
+    {
+        MeetingPosition? after = null;
+        if (cursor is not null)
+        {
+            if (!Cursor.TryDecode<MeetingCursor>(cursor, out var decoded) || decoded.UserId != userId
+                || decoded.MentorshipId != mentorshipId || decoded.Position.Id == Guid.Empty
+                || decoded.Position.CreatedAt.Offset != TimeSpan.Zero)
+            {
+                return new ListMeetingsResult.InvalidCursor();
+            }
+
+            after = decoded.Position;
+        }
+
+        var found = await store.ListAsync(mentorshipId, userId, after, limit + 1, cancellationToken);
+        if (found is null)
+        {
+            return new ListMeetingsResult.MentorshipNotFound();
+        }
+
+        var items = found.Take(limit).ToArray();
+        var nextCursor = found.Count > limit
+            ? Cursor.Encode(new MeetingCursor(mentorshipId, userId, new(items[^1].CreatedAt, items[^1].Id)))
+            : null;
+
+        return new ListMeetingsResult.Found(new MeetingPage(items, nextCursor));
+    }
+
+    private sealed record MeetingCursor(Guid MentorshipId, Guid UserId, MeetingPosition Position);
+}

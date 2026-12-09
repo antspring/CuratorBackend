@@ -1,6 +1,7 @@
 using Domain.Catalogs;
 using Domain.Chats;
 using Domain.Files;
+using Domain.Meetings;
 using Domain.Mentees;
 using Domain.Mentors;
 using Domain.Mentorships;
@@ -35,6 +36,10 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
     public DbSet<MentorshipRequest> MentorshipRequests => Set<MentorshipRequest>();
 
     public DbSet<Mentorship> Mentorships => Set<Mentorship>();
+
+    public DbSet<Meeting> Meetings => Set<Meeting>();
+
+    public DbSet<MeetingHistory> MeetingHistory => Set<MeetingHistory>();
 
     public DbSet<Conversation> Conversations => Set<Conversation>();
 

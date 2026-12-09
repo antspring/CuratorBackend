@@ -20,7 +20,8 @@ public interface IMentorshipStore
 
     Task<Mentorship?> FindMentorshipAsync(Guid mentorshipId, Guid userId, CancellationToken cancellationToken);
 
-    Task<ParticipantSchedules?> FindSchedulesAsync(Guid mentorshipId, Guid userId, CancellationToken cancellationToken);
+    Task<MentorshipSchedule?> FindScheduleAsync(Guid mentorshipId, Guid userId, DateTimeOffset from, DateTimeOffset to,
+        CancellationToken cancellationToken);
 
     Task<CloseMentorshipResult> CloseMentorshipAsync(Guid mentorshipId, Guid userId, MentorshipEndReasonCode? reasonCode,
         string? reason, DateTimeOffset now, CancellationToken cancellationToken);

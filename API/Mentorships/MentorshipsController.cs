@@ -82,6 +82,8 @@ public sealed class MentorshipsController(MentorshipService service) : Controlle
             CloseMentorshipResult.NotFound => MentorshipNotFound(),
             CloseMentorshipResult.InvalidTransition => this.ProblemWithCode(StatusCodes.Status409Conflict,
                 ErrorCodes.InvalidTransition, "Наставническая пара уже закрыта."),
+            CloseMentorshipResult.ScheduledMeetingsExist => this.ProblemWithCode(StatusCodes.Status409Conflict,
+                ErrorCodes.ScheduledMeetingsExist, "Сначала отмените или закройте запланированные встречи пары."),
             _ => throw new InvalidOperationException($"Неизвестный результат закрытия пары: {result.GetType().Name}"),
         };
     }

@@ -1,0 +1,73 @@
+using System.ComponentModel.DataAnnotations;
+using API.Authentication;
+using API.Common;
+using API.Errors;
+using Application.Meetings;
+using Microsoft.AspNetCore.Mvc;
+
+namespace API.Meetings;
+
+[ApiController]
+[Route("api/v1")]
+public sealed class MeetingsController(MeetingService service) : ControllerBase
+{
+    [HttpPost("mentorships/{mentorshipId:guid}/meetings")]
+    [ProducesResponseType<MeetingResponse>(StatusCodes.Status201Created)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict)]
+    public async Task<ActionResult<MeetingResponse>> Create(Guid mentorshipId, CreateMeetingRequest input,
+        CancellationToken cancellationToken)
+    {
+        var result = await service.CreateAsync(mentorshipId, User.GetUserId(), input.StartsAt!.Value, input.EndsAt!.Value,
+            input.LocationOrUrl, cancellationToken);
+        return result switch
+        {
+            CreateMeetingResult.Created created => Created(Url.Action(nameof(Get), new { meetingId = created.Meeting.Id })!,
+                MeetingResponse.From(created.Meeting)),
+            CreateMeetingResult.MentorshipNotFound => MentorshipNotFound(),
+            CreateMeetingResult.MentorshipClosed => this.ProblemWithCode(StatusCodes.Status409Conflict,
+                ErrorCodes.InvalidTransition, "Встречу можно запланировать только для активной пары."),
+            CreateMeetingResult.ScheduleConflict => this.ProblemWithCode(StatusCodes.Status409Conflict,
+                ErrorCodes.ScheduleConflict, "Интервал недоступен одному или обоим участникам."),
+            _ => throw new InvalidOperationException($"Неизвестный результат создания встречи: {result.GetType().Name}"),
+        };
+    }
+
+    [HttpGet("mentorships/{mentorshipId:guid}/meetings")]
+    [ProducesResponseType<PageResponse<MeetingResponse>>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<PageResponse<MeetingResponse>>> List(Guid mentorshipId,
+        [FromQuery, Range(PageResponse.MinLimit, PageResponse.MaxLimit)] int limit = PageResponse.DefaultLimit,
+        [FromQuery] string? cursor = null, CancellationToken cancellationToken = default)
+    {
+        var result = await service.ListAsync(mentorshipId, User.GetUserId(), limit, cursor, cancellationToken);
+        return result switch
+        {
+            ListMeetingsResult.Found found => Ok(new PageResponse<MeetingResponse>(
+                found.Page.Items.Select(MeetingResponse.From).ToArray(), found.Page.NextCursor)),
+            ListMeetingsResult.MentorshipNotFound => MentorshipNotFound(),
+            ListMeetingsResult.InvalidCursor => this.ProblemWithCode(StatusCodes.Status400BadRequest, ErrorCodes.InvalidCursor,
+                "Курсор повреждён или относится к другой паре или пользователю."),
+            _ => throw new InvalidOperationException($"Неизвестный результат чтения встреч: {result.GetType().Name}"),
+        };
+    }
+
+    [HttpGet("meetings/{meetingId:guid}")]
+    [ProducesResponseType<MeetingResponse>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<MeetingResponse>> Get(Guid meetingId, CancellationToken cancellationToken)
+    {
+        var meeting = await service.FindAsync(meetingId, User.GetUserId(), cancellationToken);
+        return meeting is null
+            ? this.ProblemWithCode(StatusCodes.Status404NotFound, ErrorCodes.ResourceNotFound, "Встреча не найдена.")
+            : Ok(MeetingResponse.From(meeting));
+    }
+
+    private ObjectResult MentorshipNotFound() => this.ProblemWithCode(StatusCodes.Status404NotFound,
+        ErrorCodes.ResourceNotFound, "Наставническая пара не найдена.");
+}

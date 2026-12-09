@@ -6,9 +6,41 @@ public sealed record ParticipantSchedules(ProfileAvailability? Mentee, ProfileAv
 
 public readonly record struct AvailabilityInterval(DateTimeOffset StartsAt, DateTimeOffset EndsAt);
 
-internal static class MentorshipAvailability
+public sealed record MentorshipSchedule(ParticipantSchedules Participants, IReadOnlyList<AvailabilityInterval> Busy);
+
+public static class MentorshipAvailability
 {
-    public static IReadOnlyList<AvailabilityInterval> FindShared(ParticipantSchedules schedules, DateTimeOffset from, DateTimeOffset to)
+    public const int MaxRangeDays = 90;
+
+    public static IReadOnlyList<AvailabilityInterval> FindFree(MentorshipSchedule schedule, DateTimeOffset from, DateTimeOffset to)
+    {
+        var shared = FindShared(schedule.Participants, from, to);
+        var free = new List<AvailabilityInterval>();
+        var busy = schedule.Busy;
+        var index = 0;
+        foreach (var interval in shared)
+        {
+            var start = interval.StartsAt;
+            while (index < busy.Count && busy[index].StartsAt < interval.EndsAt)
+            {
+                var blocked = busy[index];
+                AddInterval(free, start, Earlier(blocked.StartsAt, interval.EndsAt));
+                start = Later(start, blocked.EndsAt);
+                if (start >= interval.EndsAt)
+                {
+                    break;
+                }
+
+                index++;
+            }
+
+            AddInterval(free, start, interval.EndsAt);
+        }
+
+        return free;
+    }
+
+    private static IReadOnlyList<AvailabilityInterval> FindShared(ParticipantSchedules schedules, DateTimeOffset from, DateTimeOffset to)
     {
         if (schedules.Mentee is null || schedules.Mentor is null)
         {
