@@ -1,3 +1,4 @@
+using Application.Common;
 using Domain.Meetings;
 
 namespace Application.Meetings;
@@ -22,6 +23,9 @@ public interface IMeetingStore
 
     Task<IReadOnlyList<MeetingHistory>?> ListHistoryAsync(Guid meetingId, Guid userId, MeetingHistoryPosition? after, int take,
         CancellationToken cancellationToken);
+
+    Task<IReadOnlyList<CalendarMeeting>?> ListCalendarAsync(Guid userId, Guid? mentorshipId, ScheduleRange range,
+        CalendarMeetingPosition? after, int take, CancellationToken cancellationToken);
 }
 
 public sealed record MeetingPosition(DateTimeOffset CreatedAt, Guid Id);

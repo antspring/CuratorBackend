@@ -1,4 +1,5 @@
 using System.Transactions;
+using Application.Common;
 using Application.Meetings;
 using Application.Mentorships;
 using Domain.Meetings;
@@ -123,6 +124,35 @@ internal sealed class MeetingStore(AppDbContext db, PersonalProfileStore profile
             .Take(take).ToListAsync(cancellationToken);
     }
 
+    public async Task<IReadOnlyList<CalendarMeeting>?> ListCalendarAsync(Guid userId, Guid? mentorshipId, ScheduleRange range,
+        CalendarMeetingPosition? after, int take, CancellationToken cancellationToken)
+    {
+        var query = MeetingsFor(userId).Where(meeting => meeting.EndsAt > range.From);
+        if (mentorshipId is { } pairId)
+        {
+            if (await mentorships.FindMentorshipAsync(pairId, userId, cancellationToken) is null)
+            {
+                return null;
+            }
+
+            query = query.Where(meeting => meeting.MentorshipId == pairId);
+        }
+
+        var includedTicks = range.To.UtcTicks - 1;
+        var lastIncludedStart = new DateTimeOffset(includedTicks - includedTicks % TimeSpan.TicksPerMicrosecond, TimeSpan.Zero);
+        query = query.Where(meeting => meeting.StartsAt <= lastIncludedStart);
+
+        if (after is not null)
+        {
+            query = query.Where(meeting => meeting.StartsAt > after.StartsAt
+                || (meeting.StartsAt == after.StartsAt && meeting.Id.CompareTo(after.Id) > 0));
+        }
+
+        return await query.OrderBy(meeting => meeting.StartsAt).ThenBy(meeting => meeting.Id).Take(take)
+            .Select(meeting => new CalendarMeeting(meeting.MentorshipId, meeting.Id, meeting.StartsAt, meeting.EndsAt, meeting.Status))
+            .ToListAsync(cancellationToken);
+    }
+
     private async Task<ChangeMeetingResult> ChangeAsync(Guid meetingId, Guid userId, RescheduleMeeting? reschedule, string? cancelReason,
         CancellationToken cancellationToken)
     {
@@ -206,7 +236,7 @@ internal sealed class MeetingStore(AppDbContext db, PersonalProfileStore profile
     private async Task<bool> IsAvailableAsync(Guid mentorshipId, Guid userId, MeetingSlot slot, Guid? excludedMeetingId,
         CancellationToken cancellationToken)
     {
-        if (slot.EndsAt - slot.StartsAt > TimeSpan.FromDays(MentorshipAvailability.MaxRangeDays))
+        if (slot.EndsAt - slot.StartsAt > TimeSpan.FromDays(ScheduleRange.MaxDays))
         {
             return false;
         }

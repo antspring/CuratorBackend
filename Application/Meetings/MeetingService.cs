@@ -81,7 +81,40 @@ public sealed class MeetingService(IMeetingStore store)
         return new ListMeetingHistoryResult.Found(new MeetingHistoryPage(items, nextCursor));
     }
 
+    public async Task<GetMeetingCalendarResult> GetCalendarAsync(Guid userId, Guid? mentorshipId, DateTimeOffset from,
+        DateTimeOffset to, int limit, string? cursor, CancellationToken cancellationToken)
+    {
+        var range = new ScheduleRange(from, to);
+        CalendarMeetingPosition? after = null;
+        if (cursor is not null)
+        {
+            if (!Cursor.TryDecode<CalendarCursor>(cursor, out var decoded) || decoded.UserId != userId
+                || decoded.MentorshipId != mentorshipId || decoded.From != range.From || decoded.To != range.To
+                || decoded.Position.Id == Guid.Empty || decoded.Position.StartsAt.Offset != TimeSpan.Zero)
+            {
+                return new GetMeetingCalendarResult.InvalidCursor();
+            }
+
+            after = decoded.Position;
+        }
+
+        var found = await store.ListCalendarAsync(userId, mentorshipId, range, after, limit + 1, cancellationToken);
+        if (found is null)
+        {
+            return new GetMeetingCalendarResult.MentorshipNotFound();
+        }
+
+        var items = found.Take(limit).ToArray();
+        var nextCursor = found.Count > limit
+            ? Cursor.Encode(new CalendarCursor(userId, mentorshipId, range.From, range.To, new(items[^1].StartsAt, items[^1].Id)))
+            : null;
+        return new GetMeetingCalendarResult.Found(new CalendarMeetingPage(items, nextCursor));
+    }
+
     private sealed record MeetingCursor(Guid MentorshipId, Guid UserId, MeetingPosition Position);
 
     private sealed record HistoryCursor(Guid MeetingId, Guid UserId, MeetingHistoryPosition Position);
+
+    private sealed record CalendarCursor(Guid UserId, Guid? MentorshipId, DateTimeOffset From, DateTimeOffset To,
+        CalendarMeetingPosition Position);
 }

@@ -10,8 +10,6 @@ public sealed record MentorshipSchedule(ParticipantSchedules Participants, IRead
 
 public static class MentorshipAvailability
 {
-    public const int MaxRangeDays = 90;
-
     public static IReadOnlyList<AvailabilityInterval> FindFree(MentorshipSchedule schedule, DateTimeOffset from, DateTimeOffset to)
     {
         var shared = FindShared(schedule.Participants, from, to);
