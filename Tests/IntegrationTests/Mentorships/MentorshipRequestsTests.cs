@@ -277,6 +277,65 @@ public sealed class MentorshipRequestsTests(ApiFactory factory) : IClassFixture<
         Assert.Equal(closed, await mentee.GetFromJsonAsync<MentorshipDto>(path));
     }
 
+    [Fact]
+    public async Task GetAvailability_IntersectsSchedulesAndRestrictsAccessToParticipants()
+    {
+        var (mentee, _) = await factory.ParticipantAsync(Roles.Mentee);
+        var (mentor, mentorId) = await factory.ParticipantAsync(Roles.Mentor);
+        var (outsider, _) = await factory.ParticipantAsync(Roles.Mentee);
+        var pair = await CreatePairAsync(mentee, mentor, mentorId);
+        var path = $"{MentorshipsPath}/{pair.Id}/availability";
+        var query = $"{path}?from=2026-12-07T15:30:00Z&to=2026-12-14T16:00:00Z";
+
+        await SetAvailabilityAsync(mentee, "mentee", ["monday", "tuesday"], "18:00", "21:00", "Asia/Yekaterinburg");
+        var empty = await mentee.GetFromJsonAsync<AvailabilityDto>(query);
+        Assert.Empty(empty!.Items);
+
+        await SetAvailabilityAsync(mentor, "mentor", ["monday"], "15:00", "17:00", "UTC");
+        var expected = new[]
+        {
+            new IntervalDto(DateTimeOffset.Parse("2026-12-07T15:30:00Z"), DateTimeOffset.Parse("2026-12-07T16:00:00Z")),
+            new IntervalDto(DateTimeOffset.Parse("2026-12-14T15:00:00Z"), DateTimeOffset.Parse("2026-12-14T16:00:00Z")),
+        };
+        Assert.Equal(expected, (await mentee.GetFromJsonAsync<AvailabilityDto>(query))!.Items);
+        Assert.Equal(expected, (await mentor.GetFromJsonAsync<AvailabilityDto>(query))!.Items);
+        await AssertProblemAsync(await outsider.GetAsync(query), HttpStatusCode.NotFound, "resource_not_found");
+        Assert.Equal(HttpStatusCode.Unauthorized, (await factory.CreateClient().GetAsync(query)).StatusCode);
+        await ProfileTestData.AssertFieldErrorAsync(await mentee.GetAsync($"{path}?to=2026-12-14T16:00:00Z"), "from");
+        await ProfileTestData.AssertFieldErrorAsync(
+            await mentee.GetAsync($"{path}?from=2026-12-07T15:30:00Z&to=2027-03-08T15:30:00Z"), "to");
+        await ProfileTestData.AssertFieldErrorAsync(
+            await mentee.GetAsync($"{path}?from=2026-12-14T16:00:00Z&to=2026-12-14T16:00:00Z"), "to");
+    }
+
+    [Theory]
+    [InlineData("2026-03-29", false)]
+    [InlineData("2026-10-25", true)]
+    public async Task GetAvailability_HandlesSkippedAndRepeatedLocalTimes(string date, bool repeated)
+    {
+        var (mentee, _) = await factory.ParticipantAsync(Roles.Mentee);
+        var (mentor, mentorId) = await factory.ParticipantAsync(Roles.Mentor);
+        var pair = await CreatePairAsync(mentee, mentor, mentorId);
+        await SetAvailabilityAsync(mentee, "mentee", ["sunday"], "02:10", "02:40", "Europe/Berlin");
+        await SetAvailabilityAsync(mentor, "mentor", ["sunday"], "00:00", "05:00", "UTC");
+
+        var result = await mentee.GetFromJsonAsync<AvailabilityDto>(
+            $"{MentorshipsPath}/{pair.Id}/availability?from={date}T00:00:00Z&to={date}T05:00:00Z");
+        IntervalDto[] expected = repeated
+            ? [new(DateTimeOffset.Parse($"{date}T00:10:00Z"), DateTimeOffset.Parse($"{date}T00:40:00Z")),
+               new(DateTimeOffset.Parse($"{date}T01:10:00Z"), DateTimeOffset.Parse($"{date}T01:40:00Z"))]
+            : [];
+        Assert.Equal(expected, result!.Items);
+    }
+
+    private static async Task SetAvailabilityAsync(HttpClient client, string role, string[] days, string startTime,
+        string endTime, string timeZoneId)
+    {
+        var availability = new { days, startTime, endTime, timeZoneId, formats = new[] { "online" } };
+        var result = await client.PatchAsJsonAsync($"/api/v1/me/{role}-profile", new { availability });
+        result.EnsureSuccessStatusCode();
+    }
+
     private static async Task<MentorshipDto> CreatePairAsync(HttpClient mentee, HttpClient mentor, Guid mentorId)
     {
         var request = await mentee.PostAsJsonAsync(RequestsPath, new { mentorId, durationMonths = 3 });
@@ -301,6 +360,10 @@ public sealed class MentorshipRequestsTests(ApiFactory factory) : IClassFixture<
     private sealed record RequestPageDto(RequestDto[] Items, string? NextCursor);
 
     private sealed record MentorshipPageDto(MentorshipDto[] Items, string? NextCursor);
+
+    private sealed record AvailabilityDto(IntervalDto[] Items);
+
+    private sealed record IntervalDto(DateTimeOffset StartsAt, DateTimeOffset EndsAt);
 
     private sealed record AcceptanceDto(RequestDto Request, MentorshipDto Mentorship);
 }
