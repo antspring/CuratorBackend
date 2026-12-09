@@ -444,6 +444,127 @@ public sealed class MentorshipRequestsTests(ApiFactory factory) : IClassFixture<
         Assert.Equal(new IntervalDto(followUpEndsAt, endsAt.AddHours(1)), Assert.Single(availability!.Items));
     }
 
+    [Fact]
+    public async Task Meetings_RescheduleAndCancelSaveOneHistoryEventAndTwoNotificationsPerChange()
+    {
+        var (mentee, menteeId) = await factory.ParticipantAsync(Roles.Mentee);
+        var (mentor, mentorId) = await factory.ParticipantAsync(Roles.Mentor);
+        var (outsider, _) = await factory.ParticipantAsync(Roles.Mentee);
+        var pair = await CreatePairAsync(mentee, mentor, mentorId);
+        var pairPath = $"{MentorshipsPath}/{pair.Id}";
+        var startsAt = new DateTimeOffset(DateTime.UtcNow.Date.AddDays(2).AddHours(10), TimeSpan.Zero);
+        var days = new[] { startsAt.DayOfWeek.ToString().ToLowerInvariant() };
+        await SetAvailabilityAsync(mentee, "mentee", days, "09:00", "14:00", "UTC");
+        await SetAvailabilityAsync(mentor, "mentor", days, "09:00", "14:00", "UTC");
+
+        var scheduled = await mentee.PostAsJsonAsync($"{pairPath}/meetings", new { startsAt, endsAt = startsAt.AddHours(1) });
+        Assert.Equal(HttpStatusCode.Created, scheduled.StatusCode);
+        var original = await scheduled.ReadAsync<MeetingDto>();
+        var path = $"/api/v1/meetings/{original.Id}";
+        var blocker = await mentor.PostAsJsonAsync($"{pairPath}/meetings",
+            new { startsAt = startsAt.AddHours(2), endsAt = startsAt.AddHours(3) });
+        Assert.Equal(HttpStatusCode.Created, blocker.StatusCode);
+        var blockingMeeting = await blocker.ReadAsync<MeetingDto>();
+
+        var movedStart = startsAt.AddMinutes(30);
+        var movedEnd = movedStart.AddHours(1);
+        var input = new { startsAt = movedStart, endsAt = movedEnd, locationOrUrl = "Переговорная", reason = "Изменилось расписание." };
+        await AssertProblemAsync(await outsider.PostAsJsonAsync($"{path}/reschedule", input), HttpStatusCode.NotFound, "resource_not_found");
+        await AssertProblemAsync(await outsider.PostAsJsonAsync($"{path}/cancel", new { input.reason }),
+            HttpStatusCode.NotFound, "resource_not_found");
+        await AssertProblemAsync(await mentor.PostAsJsonAsync($"{path}/reschedule",
+                new { startsAt = movedEnd, endsAt = movedEnd.AddHours(1) }),
+            HttpStatusCode.Conflict, "schedule_conflict");
+        Assert.Equal(original, await mentor.GetFromJsonAsync<MeetingDto>(path));
+
+        var reschedules = await Task.WhenAll(mentor.PostAsJsonAsync($"{path}/reschedule", input),
+            mentor.PostAsJsonAsync($"{path}/reschedule", input));
+        Assert.All(reschedules, response => Assert.Equal(HttpStatusCode.OK, response.StatusCode));
+        var moved = await reschedules[0].ReadAsync<MeetingDto>();
+        Assert.Equal(moved, await reschedules[1].ReadAsync<MeetingDto>());
+        Assert.Equal(original.CreatedBy, moved.CreatedBy);
+        Assert.Equal(original.CreatedAt, moved.CreatedAt);
+        Assert.Equal(movedStart, moved.StartsAt);
+        Assert.Equal(movedEnd, moved.EndsAt);
+        Assert.Equal(input.locationOrUrl, moved.LocationOrUrl);
+
+        const string cancelReason = "Встреча больше не нужна.";
+        var cancel = await mentee.PostAsJsonAsync($"{path}/cancel", new { reason = cancelReason });
+        Assert.Equal(HttpStatusCode.OK, cancel.StatusCode);
+        var cancelled = await cancel.ReadAsync<MeetingDto>();
+        Assert.Equal("cancelled", cancelled.Status);
+        Assert.Equal(cancelReason, cancelled.CancellationReason);
+        await AssertProblemAsync(await mentor.PostAsJsonAsync($"{path}/reschedule", input),
+            HttpStatusCode.Conflict, "invalid_transition");
+
+        await using var scope = factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var history = await db.MeetingHistory.Where(item => item.MeetingId == original.Id).ToListAsync();
+        Assert.Equal(3, history.Count);
+        var rescheduled = Assert.Single(history, item => item.EventType == MeetingEventType.Rescheduled);
+        var cancellation = Assert.Single(history, item => item.EventType == MeetingEventType.Cancelled);
+        Assert.Equal(mentorId, rescheduled.ChangedBy);
+        Assert.Equal(input.reason, rescheduled.Reason);
+        Assert.Equal(movedStart, rescheduled.StartsAt);
+        Assert.Equal(menteeId, cancellation.ChangedBy);
+        Assert.Equal(cancelReason, cancellation.Reason);
+        Assert.Equal(movedEnd, cancellation.EndsAt);
+
+        var notifications = await db.MeetingNotifications
+            .Where(item => item.MeetingHistoryId == rescheduled.Id || item.MeetingHistoryId == cancellation.Id)
+            .ToListAsync();
+        Assert.Equal(4, notifications.Count);
+        foreach (var change in new[] { rescheduled, cancellation })
+        {
+            var forChange = notifications.Where(item => item.MeetingHistoryId == change.Id).ToArray();
+            Assert.Equal(new[] { menteeId, mentorId }.Order(), forChange.Select(item => item.RecipientId).Order());
+            Assert.All(forChange, item =>
+            {
+                Assert.Equal(change.ChangedAt, item.CreatedAt);
+                Assert.Null(item.DeliveredAt);
+                Assert.Null(item.ReadAt);
+            });
+        }
+
+        Assert.Equal(HttpStatusCode.OK,
+            (await mentor.PostAsJsonAsync($"/api/v1/meetings/{blockingMeeting.Id}/cancel", new { })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await mentee.PostAsJsonAsync($"{pairPath}/complete", new { })).StatusCode);
+        var repeated = await mentor.PostAsJsonAsync($"{path}/cancel", new { reason = "Иная причина." });
+        Assert.Equal(HttpStatusCode.OK, repeated.StatusCode);
+        Assert.Equal(cancelled, await repeated.ReadAsync<MeetingDto>());
+        Assert.Equal(3, await db.MeetingHistory.CountAsync(item => item.MeetingId == original.Id));
+        Assert.Equal(2, await db.MeetingNotifications.CountAsync(item => item.MeetingHistoryId == cancellation.Id));
+    }
+
+    [Fact]
+    public async Task Meetings_RejectChangesAfterStart()
+    {
+        var (mentee, _) = await factory.ParticipantAsync(Roles.Mentee);
+        var (mentor, mentorId) = await factory.ParticipantAsync(Roles.Mentor);
+        var pair = await CreatePairAsync(mentee, mentor, mentorId);
+        var startsAt = new DateTimeOffset(DateTime.UtcNow.Date.AddDays(2).AddHours(10), TimeSpan.Zero);
+        var days = new[] { startsAt.DayOfWeek.ToString().ToLowerInvariant() };
+        await SetAvailabilityAsync(mentee, "mentee", days, "09:00", "14:00", "UTC");
+        await SetAvailabilityAsync(mentor, "mentor", days, "09:00", "14:00", "UTC");
+        var scheduled = await mentee.PostAsJsonAsync($"{MentorshipsPath}/{pair.Id}/meetings",
+            new { startsAt, endsAt = startsAt.AddHours(1) });
+        Assert.Equal(HttpStatusCode.Created, scheduled.StatusCode);
+        var meeting = await scheduled.ReadAsync<MeetingDto>();
+
+        await using var scope = factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var past = DateTimeOffset.UtcNow.AddMinutes(-30);
+        await db.Meetings.Where(item => item.Id == meeting.Id)
+            .ExecuteUpdateAsync(settings => settings.SetProperty(item => item.StartsAt, past), CancellationToken.None);
+
+        var path = $"/api/v1/meetings/{meeting.Id}";
+        await AssertProblemAsync(await mentor.PostAsJsonAsync($"{path}/reschedule", new { startsAt, endsAt = startsAt.AddHours(1) }),
+            HttpStatusCode.Conflict, "invalid_transition");
+        await AssertProblemAsync(await mentee.PostAsJsonAsync($"{path}/cancel", new { }),
+            HttpStatusCode.Conflict, "invalid_transition");
+        Assert.Equal(1, await db.MeetingHistory.CountAsync(item => item.MeetingId == meeting.Id));
+    }
+
     private static async Task SetAvailabilityAsync(HttpClient client, string role, string[] days, string startTime,
         string endTime, string timeZoneId)
     {
@@ -482,7 +603,7 @@ public sealed class MentorshipRequestsTests(ApiFactory factory) : IClassFixture<
     private sealed record IntervalDto(DateTimeOffset StartsAt, DateTimeOffset EndsAt);
 
     private sealed record MeetingDto(Guid Id, Guid MentorshipId, Guid CreatedBy, DateTimeOffset StartsAt, DateTimeOffset EndsAt,
-        string? LocationOrUrl, string Status, DateTimeOffset CreatedAt);
+        string? LocationOrUrl, string Status, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt, string? CancellationReason);
 
     private sealed record MeetingPageDto(MeetingDto[] Items, string? NextCursor);
 
