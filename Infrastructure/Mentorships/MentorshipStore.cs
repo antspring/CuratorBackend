@@ -148,6 +148,14 @@ internal sealed class MentorshipStore(AppDbContext db, PersonalProfileStore prof
     public Task<Mentorship?> FindMentorshipAsync(Guid mentorshipId, Guid userId, CancellationToken cancellationToken) =>
         MentorshipsFor(userId).SingleOrDefaultAsync(mentorship => mentorship.Id == mentorshipId, cancellationToken);
 
+    public Task<ParticipantSchedules?> FindSchedulesAsync(Guid mentorshipId, Guid userId, CancellationToken cancellationToken) =>
+        (from mentorship in MentorshipsFor(userId)
+         join mentee in db.MenteeProfiles on mentorship.MenteeId equals mentee.UserId
+         join mentor in db.MentorProfiles on mentorship.MentorId equals mentor.UserId
+         where mentorship.Id == mentorshipId
+         select new ParticipantSchedules(mentee.Availability, mentor.Availability))
+        .SingleOrDefaultAsync(cancellationToken);
+
     public async Task<CloseMentorshipResult> CloseMentorshipAsync(Guid mentorshipId, Guid userId,
         MentorshipEndReasonCode? reasonCode, string? reason, DateTimeOffset now, CancellationToken cancellationToken)
     {

@@ -1,4 +1,5 @@
 using Application.Common;
+using Domain.Common;
 using Domain.Mentorships;
 
 namespace Application.Mentorships;
@@ -21,6 +22,18 @@ public sealed class MentorshipService(IMentorshipStore store, TimeProvider timeP
 
     public Task<Mentorship?> FindMentorshipAsync(Guid mentorshipId, Guid userId, CancellationToken cancellationToken) =>
         store.FindMentorshipAsync(mentorshipId, userId, cancellationToken);
+
+    public async Task<IReadOnlyList<AvailabilityInterval>?> GetAvailabilityAsync(Guid mentorshipId, Guid userId,
+        DateTimeOffset from, DateTimeOffset to, CancellationToken cancellationToken)
+    {
+        if (to <= from || to - from > TimeSpan.FromDays(90))
+        {
+            throw new DomainException(nameof(to), "Конец периода должен быть позже начала, диапазон — не более 90 суток.");
+        }
+
+        var schedules = await store.FindSchedulesAsync(mentorshipId, userId, cancellationToken);
+        return schedules is null ? null : MentorshipAvailability.FindShared(schedules, from, to);
+    }
 
     public Task<CloseMentorshipResult> CloseMentorshipAsync(Guid mentorshipId, Guid userId, MentorshipEndReasonCode? reasonCode,
         string? reason, CancellationToken cancellationToken) =>
