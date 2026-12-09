@@ -565,6 +565,86 @@ public sealed class MentorshipRequestsTests(ApiFactory factory) : IClassFixture<
         Assert.Equal(1, await db.MeetingHistory.CountAsync(item => item.MeetingId == meeting.Id));
     }
 
+    [Fact]
+    public async Task Meetings_RecordOneOutcomeAndExposeHistoryOnlyToParticipants()
+    {
+        var (mentee, menteeId) = await factory.ParticipantAsync(Roles.Mentee);
+        var (mentor, mentorId) = await factory.ParticipantAsync(Roles.Mentor);
+        var (outsider, _) = await factory.ParticipantAsync(Roles.Mentee);
+        var pair = await CreatePairAsync(mentee, mentor, mentorId);
+        var pairPath = $"{MentorshipsPath}/{pair.Id}";
+        var startsAt = new DateTimeOffset(DateTime.UtcNow.Date.AddDays(2).AddHours(10), TimeSpan.Zero);
+        var days = new[] { startsAt.DayOfWeek.ToString().ToLowerInvariant() };
+        await SetAvailabilityAsync(mentee, "mentee", days, "09:00", "14:00", "UTC");
+        await SetAvailabilityAsync(mentor, "mentor", days, "09:00", "14:00", "UTC");
+        var scheduled = await mentee.PostAsJsonAsync($"{pairPath}/meetings", new { startsAt, endsAt = startsAt.AddHours(1) });
+        Assert.Equal(HttpStatusCode.Created, scheduled.StatusCode);
+        var original = await scheduled.ReadAsync<MeetingDto>();
+        var path = $"/api/v1/meetings/{original.Id}";
+        var completed = new { status = "completed" };
+        var missed = new { status = "missed" };
+
+        await AssertProblemAsync(await outsider.PutAsJsonAsync($"{path}/outcome", completed),
+            HttpStatusCode.NotFound, "resource_not_found");
+        await AssertProblemAsync(await outsider.GetAsync($"{path}/history"), HttpStatusCode.NotFound, "resource_not_found");
+        await AssertProblemAsync(await mentee.PutAsJsonAsync($"{path}/outcome", completed),
+            HttpStatusCode.Conflict, "invalid_transition");
+        await ProfileTestData.AssertFieldErrorAsync(
+            await mentor.PutAsJsonAsync($"{path}/outcome", new { status = "cancelled" }), "status");
+        var initialHistory = (await mentor.GetFromJsonAsync<MeetingHistoryPageDto>($"{path}/history"))!;
+        var creation = Assert.Single(initialHistory.Items);
+        Assert.Equal("scheduled", creation.EventType);
+        Assert.Equal(menteeId, creation.ChangedBy);
+
+        var blocking = await mentor.PostAsJsonAsync($"{pairPath}/meetings",
+            new { startsAt = startsAt.AddHours(1), endsAt = startsAt.AddHours(2) });
+        Assert.Equal(HttpStatusCode.Created, blocking.StatusCode);
+        var cancelled = await blocking.ReadAsync<MeetingDto>();
+        var otherPath = $"/api/v1/meetings/{cancelled.Id}";
+        Assert.Equal(HttpStatusCode.OK, (await mentor.PostAsJsonAsync($"{otherPath}/cancel", new { })).StatusCode);
+        await AssertProblemAsync(await mentor.PutAsJsonAsync($"{otherPath}/outcome", missed),
+            HttpStatusCode.Conflict, "invalid_transition");
+
+        await using var scope = factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var pastEnd = DateTimeOffset.UtcNow.AddMinutes(-5);
+        await db.Meetings.Where(item => item.Id == original.Id)
+            .ExecuteUpdateAsync(settings => settings.SetProperty(item => item.StartsAt, pastEnd.AddHours(-1))
+                .SetProperty(item => item.EndsAt, pastEnd), CancellationToken.None);
+
+        var responses = await Task.WhenAll(mentee.PutAsJsonAsync($"{path}/outcome", completed),
+            mentor.PutAsJsonAsync($"{path}/outcome", missed));
+        var success = Assert.Single(responses, response => response.StatusCode == HttpStatusCode.OK);
+        await AssertProblemAsync(Assert.Single(responses, response => response != success),
+            HttpStatusCode.Conflict, "invalid_transition");
+        var saved = await success.ReadAsync<MeetingDto>();
+        var expected = success == responses[0] ? completed : missed;
+        Assert.Equal(expected.status, saved.Status);
+        Assert.Equal(saved, await mentor.GetFromJsonAsync<MeetingDto>(path));
+
+        Assert.Equal(HttpStatusCode.OK, (await mentee.PostAsJsonAsync($"{pairPath}/complete", new { })).StatusCode);
+        var repeated = await mentee.PutAsJsonAsync($"{path}/outcome", expected);
+        Assert.Equal(HttpStatusCode.OK, repeated.StatusCode);
+        Assert.Equal(saved, await repeated.ReadAsync<MeetingDto>());
+
+        var firstPage = (await mentee.GetFromJsonAsync<MeetingHistoryPageDto>($"{path}/history?limit=1"))!;
+        var final = Assert.Single(firstPage.Items);
+        Assert.Equal(saved.Status, final.EventType);
+        Assert.Equal(success == responses[0] ? menteeId : mentorId, final.ChangedBy);
+        Assert.Equal(saved.StartsAt, final.StartsAt);
+        Assert.Equal(saved.EndsAt, final.EndsAt);
+        Assert.Equal(saved.UpdatedAt, final.ChangedAt);
+        Assert.Null(final.Reason);
+        var cursor = Uri.EscapeDataString(Assert.IsType<string>(firstPage.NextCursor));
+        var nextPage = (await mentee.GetFromJsonAsync<MeetingHistoryPageDto>($"{path}/history?cursor={cursor}"))!;
+        Assert.Equal(creation, Assert.Single(nextPage.Items));
+        Assert.Null(nextPage.NextCursor);
+        await AssertProblemAsync(await mentor.GetAsync($"{path}/history?cursor={cursor}"),
+            HttpStatusCode.BadRequest, "invalid_cursor");
+        await AssertProblemAsync(await mentee.GetAsync($"{otherPath}/history?cursor={cursor}"),
+            HttpStatusCode.BadRequest, "invalid_cursor");
+    }
+
     private static async Task SetAvailabilityAsync(HttpClient client, string role, string[] days, string startTime,
         string endTime, string timeZoneId)
     {
@@ -606,6 +686,11 @@ public sealed class MentorshipRequestsTests(ApiFactory factory) : IClassFixture<
         string? LocationOrUrl, string Status, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt, string? CancellationReason);
 
     private sealed record MeetingPageDto(MeetingDto[] Items, string? NextCursor);
+
+    private sealed record MeetingHistoryDto(Guid Id, Guid MeetingId, Guid ChangedBy, string EventType, DateTimeOffset StartsAt,
+        DateTimeOffset EndsAt, string? Reason, DateTimeOffset ChangedAt);
+
+    private sealed record MeetingHistoryPageDto(MeetingHistoryDto[] Items, string? NextCursor);
 
     private sealed record AcceptanceDto(RequestDto Request, MentorshipDto Mentorship);
 }
