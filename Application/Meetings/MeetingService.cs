@@ -18,6 +18,9 @@ public sealed class MeetingService(IMeetingStore store)
     public Task<ChangeMeetingResult> CancelAsync(Guid meetingId, Guid userId, string? reason, CancellationToken cancellationToken) =>
         store.CancelAsync(meetingId, userId, reason, cancellationToken);
 
+    public Task<ChangeMeetingResult> RecordOutcomeAsync(Guid meetingId, Guid userId, MeetingOutcome outcome,
+        CancellationToken cancellationToken) => store.RecordOutcomeAsync(meetingId, userId, outcome, cancellationToken);
+
     public async Task<ListMeetingsResult> ListAsync(Guid mentorshipId, Guid userId, int limit, string? cursor,
         CancellationToken cancellationToken)
     {
@@ -48,5 +51,37 @@ public sealed class MeetingService(IMeetingStore store)
         return new ListMeetingsResult.Found(new MeetingPage(items, nextCursor));
     }
 
+    public async Task<ListMeetingHistoryResult> ListHistoryAsync(Guid meetingId, Guid userId, int limit, string? cursor,
+        CancellationToken cancellationToken)
+    {
+        MeetingHistoryPosition? after = null;
+        if (cursor is not null)
+        {
+            if (!Cursor.TryDecode<HistoryCursor>(cursor, out var decoded) || decoded.UserId != userId
+                || decoded.MeetingId != meetingId || decoded.Position.Id == Guid.Empty
+                || decoded.Position.ChangedAt.Offset != TimeSpan.Zero)
+            {
+                return new ListMeetingHistoryResult.InvalidCursor();
+            }
+
+            after = decoded.Position;
+        }
+
+        var found = await store.ListHistoryAsync(meetingId, userId, after, limit + 1, cancellationToken);
+        if (found is null)
+        {
+            return new ListMeetingHistoryResult.NotFound();
+        }
+
+        var items = found.Take(limit).ToArray();
+        var nextCursor = found.Count > limit
+            ? Cursor.Encode(new HistoryCursor(meetingId, userId, new(items[^1].ChangedAt, items[^1].Id)))
+            : null;
+
+        return new ListMeetingHistoryResult.Found(new MeetingHistoryPage(items, nextCursor));
+    }
+
     private sealed record MeetingCursor(Guid MentorshipId, Guid UserId, MeetingPosition Position);
+
+    private sealed record HistoryCursor(Guid MeetingId, Guid UserId, MeetingHistoryPosition Position);
 }

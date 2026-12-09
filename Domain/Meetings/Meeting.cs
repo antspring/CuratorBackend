@@ -10,6 +10,12 @@ public enum MeetingStatus
     Missed,
 }
 
+public enum MeetingOutcome
+{
+    Completed,
+    Missed,
+}
+
 public sealed class Meeting
 {
     public const int LocationMaxLength = 2000;
@@ -70,6 +76,32 @@ public sealed class Meeting
         Status = MeetingStatus.Cancelled;
         UpdatedAt = MeetingSlot.NormalizeTime(now);
         return new MeetingHistory(this, changedBy, MeetingEventType.Cancelled, CancellationReason);
+    }
+
+    public bool TryRecordOutcome(MeetingOutcome outcome, Guid changedBy, DateTimeOffset now, out MeetingHistory? history)
+    {
+        var (status, eventType) = outcome switch
+        {
+            MeetingOutcome.Completed => (MeetingStatus.Completed, MeetingEventType.Completed),
+            MeetingOutcome.Missed => (MeetingStatus.Missed, MeetingEventType.Missed),
+            _ => throw new ArgumentOutOfRangeException(nameof(outcome)),
+        };
+
+        history = null;
+        if (Status == status)
+        {
+            return true;
+        }
+
+        if (Status != MeetingStatus.Scheduled || now < EndsAt)
+        {
+            return false;
+        }
+
+        Status = status;
+        UpdatedAt = MeetingSlot.NormalizeTime(now);
+        history = new MeetingHistory(this, changedBy, eventType, null);
+        return true;
     }
 
     private void ApplySlot(MeetingSlot slot)

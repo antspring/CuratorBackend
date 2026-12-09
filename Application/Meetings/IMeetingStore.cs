@@ -12,15 +12,25 @@ public interface IMeetingStore
 
     Task<ChangeMeetingResult> CancelAsync(Guid meetingId, Guid userId, string? reason, CancellationToken cancellationToken);
 
+    Task<ChangeMeetingResult> RecordOutcomeAsync(Guid meetingId, Guid userId, MeetingOutcome outcome,
+        CancellationToken cancellationToken);
+
     Task<Meeting?> FindAsync(Guid meetingId, Guid userId, CancellationToken cancellationToken);
 
     Task<IReadOnlyList<Meeting>?> ListAsync(Guid mentorshipId, Guid userId, MeetingPosition? after, int take,
+        CancellationToken cancellationToken);
+
+    Task<IReadOnlyList<MeetingHistory>?> ListHistoryAsync(Guid meetingId, Guid userId, MeetingHistoryPosition? after, int take,
         CancellationToken cancellationToken);
 }
 
 public sealed record MeetingPosition(DateTimeOffset CreatedAt, Guid Id);
 
 public sealed record MeetingPage(IReadOnlyList<Meeting> Items, string? NextCursor);
+
+public sealed record MeetingHistoryPosition(DateTimeOffset ChangedAt, Guid Id);
+
+public sealed record MeetingHistoryPage(IReadOnlyList<MeetingHistory> Items, string? NextCursor);
 
 public sealed record RescheduleMeeting(DateTimeOffset StartsAt, DateTimeOffset EndsAt, string? LocationOrUrl, string? Reason);
 
@@ -53,4 +63,13 @@ public abstract record ChangeMeetingResult
     public sealed record InvalidTransition : ChangeMeetingResult;
 
     public sealed record ScheduleConflict : ChangeMeetingResult;
+}
+
+public abstract record ListMeetingHistoryResult
+{
+    public sealed record Found(MeetingHistoryPage Page) : ListMeetingHistoryResult;
+
+    public sealed record NotFound : ListMeetingHistoryResult;
+
+    public sealed record InvalidCursor : ListMeetingHistoryResult;
 }

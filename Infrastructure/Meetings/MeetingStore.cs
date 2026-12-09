@@ -52,6 +52,34 @@ internal sealed class MeetingStore(AppDbContext db, PersonalProfileStore profile
     public Task<ChangeMeetingResult> CancelAsync(Guid meetingId, Guid userId, string? reason, CancellationToken cancellationToken) =>
         ChangeAsync(meetingId, userId, null, reason, cancellationToken);
 
+    public async Task<ChangeMeetingResult> RecordOutcomeAsync(Guid meetingId, Guid userId, MeetingOutcome outcome,
+        CancellationToken cancellationToken)
+    {
+        await using var transaction = Transaction.Current is null
+            ? await db.Database.BeginTransactionAsync(cancellationToken)
+            : null;
+
+        var locked = await LockMeetingAsync(meetingId, userId, cancellationToken);
+        if (locked is not { } target)
+        {
+            return new ChangeMeetingResult.NotFound();
+        }
+
+        var meeting = target.Meeting;
+        if (!meeting.TryRecordOutcome(outcome, userId, timeProvider.GetUtcNow(), out var history))
+        {
+            return new ChangeMeetingResult.InvalidTransition();
+        }
+
+        if (history is not null)
+        {
+            db.MeetingHistory.Add(history);
+            await SaveAsync(transaction, cancellationToken);
+        }
+
+        return new ChangeMeetingResult.Saved(meeting);
+    }
+
     public Task<Meeting?> FindAsync(Guid meetingId, Guid userId, CancellationToken cancellationToken) =>
         MeetingsFor(userId).SingleOrDefaultAsync(meeting => meeting.Id == meetingId, cancellationToken);
 
@@ -74,6 +102,27 @@ internal sealed class MeetingStore(AppDbContext db, PersonalProfileStore profile
             .Take(take).ToListAsync(cancellationToken);
     }
 
+    public async Task<IReadOnlyList<MeetingHistory>?> ListHistoryAsync(Guid meetingId, Guid userId, MeetingHistoryPosition? after,
+        int take, CancellationToken cancellationToken)
+    {
+        var meetings = MeetingsFor(userId).Where(meeting => meeting.Id == meetingId);
+        if (!await meetings.AnyAsync(cancellationToken))
+        {
+            return null;
+        }
+
+        var query = db.MeetingHistory.AsNoTracking()
+            .Where(item => meetings.Any(meeting => meeting.Id == item.MeetingId));
+        if (after is not null)
+        {
+            query = query.Where(item => item.ChangedAt < after.ChangedAt
+                || (item.ChangedAt == after.ChangedAt && item.Id.CompareTo(after.Id) < 0));
+        }
+
+        return await query.OrderByDescending(item => item.ChangedAt).ThenByDescending(item => item.Id)
+            .Take(take).ToListAsync(cancellationToken);
+    }
+
     private async Task<ChangeMeetingResult> ChangeAsync(Guid meetingId, Guid userId, RescheduleMeeting? reschedule, string? cancelReason,
         CancellationToken cancellationToken)
     {
@@ -81,20 +130,13 @@ internal sealed class MeetingStore(AppDbContext db, PersonalProfileStore profile
             ? await db.Database.BeginTransactionAsync(cancellationToken)
             : null;
 
-        var query = MeetingsFor(userId).Where(meeting => meeting.Id == meetingId);
-        var mentorshipId = await query.Select(meeting => (Guid?)meeting.MentorshipId).SingleOrDefaultAsync(cancellationToken);
-        var mentorship = mentorshipId is { } pairId ? await LockMentorshipAsync(pairId, userId, cancellationToken) : null;
-        if (mentorship is null)
+        var locked = await LockMeetingAsync(meetingId, userId, cancellationToken);
+        if (locked is not { } target)
         {
             return new ChangeMeetingResult.NotFound();
         }
 
-        var meeting = await query.AsTracking().SingleOrDefaultAsync(cancellationToken);
-        if (meeting is null)
-        {
-            return new ChangeMeetingResult.NotFound();
-        }
-
+        var (meeting, mentorship) = target;
         if (reschedule is null && meeting.Status == MeetingStatus.Cancelled)
         {
             return new ChangeMeetingResult.Saved(meeting);
@@ -132,6 +174,21 @@ internal sealed class MeetingStore(AppDbContext db, PersonalProfileStore profile
             new MeetingNotification(history, mentorship.MentorId));
         await SaveAsync(transaction, cancellationToken);
         return new ChangeMeetingResult.Saved(meeting);
+    }
+
+    private async Task<(Meeting Meeting, Mentorship Mentorship)?> LockMeetingAsync(Guid meetingId, Guid userId,
+        CancellationToken cancellationToken)
+    {
+        var query = MeetingsFor(userId).Where(meeting => meeting.Id == meetingId);
+        var mentorshipId = await query.Select(meeting => (Guid?)meeting.MentorshipId).SingleOrDefaultAsync(cancellationToken);
+        var mentorship = mentorshipId is { } pairId ? await LockMentorshipAsync(pairId, userId, cancellationToken) : null;
+        if (mentorship is null)
+        {
+            return null;
+        }
+
+        var meeting = await query.AsTracking().SingleOrDefaultAsync(cancellationToken);
+        return meeting is null ? null : (meeting, mentorship);
     }
 
     private async Task<Mentorship?> LockMentorshipAsync(Guid mentorshipId, Guid userId, CancellationToken cancellationToken)

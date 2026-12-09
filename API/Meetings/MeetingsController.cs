@@ -95,12 +95,47 @@ public sealed class MeetingsController(MeetingService service) : ControllerBase
         return ChangeResponse(result);
     }
 
-    private ActionResult<MeetingResponse> ChangeResponse(ChangeMeetingResult result) => result switch
+    [HttpPut("meetings/{meetingId:guid}/outcome")]
+    [ProducesResponseType<MeetingResponse>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict)]
+    public async Task<ActionResult<MeetingResponse>> RecordOutcome(Guid meetingId, MeetingOutcomeRequest input,
+        CancellationToken cancellationToken)
+    {
+        var result = await service.RecordOutcomeAsync(meetingId, User.GetUserId(), input.Status!.Value, cancellationToken);
+        return ChangeResponse(result, "Результат можно указать после окончания запланированной встречи только один раз.");
+    }
+
+    [HttpGet("meetings/{meetingId:guid}/history")]
+    [ProducesResponseType<PageResponse<MeetingHistoryResponse>>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<PageResponse<MeetingHistoryResponse>>> ListHistory(Guid meetingId,
+        [FromQuery, Range(PageResponse.MinLimit, PageResponse.MaxLimit)] int limit = PageResponse.DefaultLimit,
+        [FromQuery] string? cursor = null, CancellationToken cancellationToken = default)
+    {
+        var result = await service.ListHistoryAsync(meetingId, User.GetUserId(), limit, cursor, cancellationToken);
+        return result switch
+        {
+            ListMeetingHistoryResult.Found found => Ok(new PageResponse<MeetingHistoryResponse>(
+                found.Page.Items.Select(MeetingHistoryResponse.From).ToArray(), found.Page.NextCursor)),
+            ListMeetingHistoryResult.NotFound => MeetingNotFound(),
+            ListMeetingHistoryResult.InvalidCursor => this.ProblemWithCode(StatusCodes.Status400BadRequest, ErrorCodes.InvalidCursor,
+                "Курсор повреждён или относится к другой встрече или пользователю."),
+            _ => throw new InvalidOperationException($"Неизвестный результат чтения истории встречи: {result.GetType().Name}"),
+        };
+    }
+
+    private ActionResult<MeetingResponse> ChangeResponse(ChangeMeetingResult result,
+        string invalidTransitionMessage = "Изменить можно только запланированную встречу до её начала.") => result switch
     {
         ChangeMeetingResult.Saved saved => Ok(MeetingResponse.From(saved.Meeting)),
         ChangeMeetingResult.NotFound => MeetingNotFound(),
         ChangeMeetingResult.InvalidTransition => this.ProblemWithCode(StatusCodes.Status409Conflict,
-            ErrorCodes.InvalidTransition, "Изменить можно только запланированную встречу до её начала."),
+            ErrorCodes.InvalidTransition, invalidTransitionMessage),
         ChangeMeetingResult.ScheduleConflict => this.ProblemWithCode(StatusCodes.Status409Conflict,
             ErrorCodes.ScheduleConflict, "Интервал недоступен одному или обоим участникам."),
         _ => throw new InvalidOperationException($"Неизвестный результат изменения встречи: {result.GetType().Name}"),
