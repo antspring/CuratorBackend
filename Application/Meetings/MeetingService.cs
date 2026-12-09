@@ -12,6 +12,12 @@ public sealed class MeetingService(IMeetingStore store)
     public Task<Meeting?> FindAsync(Guid meetingId, Guid userId, CancellationToken cancellationToken) =>
         store.FindAsync(meetingId, userId, cancellationToken);
 
+    public Task<ChangeMeetingResult> RescheduleAsync(Guid meetingId, Guid userId, RescheduleMeeting input,
+        CancellationToken cancellationToken) => store.RescheduleAsync(meetingId, userId, input, cancellationToken);
+
+    public Task<ChangeMeetingResult> CancelAsync(Guid meetingId, Guid userId, string? reason, CancellationToken cancellationToken) =>
+        store.CancelAsync(meetingId, userId, reason, cancellationToken);
+
     public async Task<ListMeetingsResult> ListAsync(Guid mentorshipId, Guid userId, int limit, string? cursor,
         CancellationToken cancellationToken)
     {

@@ -15,15 +15,20 @@ public sealed class MeetingHistory
     {
     }
 
-    public MeetingHistory(Meeting meeting)
+    public MeetingHistory(Meeting meeting) : this(meeting, meeting.CreatedBy, MeetingEventType.Scheduled, null)
+    {
+    }
+
+    internal MeetingHistory(Meeting meeting, Guid changedBy, MeetingEventType eventType, string? reason)
     {
         Id = Guid.CreateVersion7();
         MeetingId = meeting.Id;
-        ChangedBy = meeting.CreatedBy;
-        EventType = MeetingEventType.Scheduled;
+        ChangedBy = changedBy;
+        EventType = eventType;
         StartsAt = meeting.StartsAt;
         EndsAt = meeting.EndsAt;
-        ChangedAt = meeting.CreatedAt;
+        Reason = reason;
+        ChangedAt = meeting.UpdatedAt;
     }
 
     public Guid Id { get; private set; }

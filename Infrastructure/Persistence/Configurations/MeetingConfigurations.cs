@@ -39,3 +39,18 @@ internal sealed class MeetingHistoryConfiguration : IEntityTypeConfiguration<Mee
         builder.HasOne<ApplicationUser>().WithMany().HasForeignKey(item => item.ChangedBy).OnDelete(DeleteBehavior.Restrict);
     }
 }
+
+internal sealed class MeetingNotificationConfiguration : IEntityTypeConfiguration<MeetingNotification>
+{
+    public void Configure(EntityTypeBuilder<MeetingNotification> builder)
+    {
+        builder.ToTable("meeting_notifications");
+        builder.HasKey(item => item.Id);
+        builder.Property(item => item.Id).ValueGeneratedNever();
+        builder.Property(item => item.Body).HasMaxLength(MeetingNotification.BodyMaxLength);
+        builder.HasIndex(item => new { item.MeetingHistoryId, item.RecipientId }).IsUnique();
+        builder.HasIndex(item => new { item.RecipientId, item.CreatedAt, item.Id });
+        builder.HasOne<MeetingHistory>().WithMany().HasForeignKey(item => item.MeetingHistoryId).OnDelete(DeleteBehavior.Cascade);
+        builder.HasOne<ApplicationUser>().WithMany().HasForeignKey(item => item.RecipientId).OnDelete(DeleteBehavior.Cascade);
+    }
+}

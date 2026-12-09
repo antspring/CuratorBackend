@@ -3,7 +3,7 @@ using Domain.Meetings;
 
 namespace API.Meetings;
 
-public sealed class CreateMeetingRequest
+public class CreateMeetingRequest
 {
     [Required]
     public DateTimeOffset? StartsAt { get; init; }
@@ -13,6 +13,18 @@ public sealed class CreateMeetingRequest
 
     [MaxLength(Meeting.LocationMaxLength)]
     public string? LocationOrUrl { get; init; }
+}
+
+public sealed class RescheduleMeetingRequest : CreateMeetingRequest
+{
+    [MaxLength(Meeting.ReasonMaxLength)]
+    public string? Reason { get; init; }
+}
+
+public sealed class CancelMeetingRequest
+{
+    [MaxLength(Meeting.ReasonMaxLength)]
+    public string? Reason { get; init; }
 }
 
 public sealed record MeetingResponse(Guid Id, Guid MentorshipId, Guid CreatedBy, DateTimeOffset StartsAt,

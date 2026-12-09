@@ -7,6 +7,11 @@ public interface IMeetingStore
     Task<CreateMeetingResult> CreateAsync(Guid mentorshipId, Guid userId, DateTimeOffset startsAt, DateTimeOffset endsAt,
         string? locationOrUrl, CancellationToken cancellationToken);
 
+    Task<ChangeMeetingResult> RescheduleAsync(Guid meetingId, Guid userId, RescheduleMeeting input,
+        CancellationToken cancellationToken);
+
+    Task<ChangeMeetingResult> CancelAsync(Guid meetingId, Guid userId, string? reason, CancellationToken cancellationToken);
+
     Task<Meeting?> FindAsync(Guid meetingId, Guid userId, CancellationToken cancellationToken);
 
     Task<IReadOnlyList<Meeting>?> ListAsync(Guid mentorshipId, Guid userId, MeetingPosition? after, int take,
@@ -16,6 +21,8 @@ public interface IMeetingStore
 public sealed record MeetingPosition(DateTimeOffset CreatedAt, Guid Id);
 
 public sealed record MeetingPage(IReadOnlyList<Meeting> Items, string? NextCursor);
+
+public sealed record RescheduleMeeting(DateTimeOffset StartsAt, DateTimeOffset EndsAt, string? LocationOrUrl, string? Reason);
 
 public abstract record CreateMeetingResult
 {
@@ -35,4 +42,15 @@ public abstract record ListMeetingsResult
     public sealed record MentorshipNotFound : ListMeetingsResult;
 
     public sealed record InvalidCursor : ListMeetingsResult;
+}
+
+public abstract record ChangeMeetingResult
+{
+    public sealed record Saved(Meeting Meeting) : ChangeMeetingResult;
+
+    public sealed record NotFound : ChangeMeetingResult;
+
+    public sealed record InvalidTransition : ChangeMeetingResult;
+
+    public sealed record ScheduleConflict : ChangeMeetingResult;
 }

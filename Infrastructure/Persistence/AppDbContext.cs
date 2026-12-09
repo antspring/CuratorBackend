@@ -41,6 +41,8 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
 
     public DbSet<MeetingHistory> MeetingHistory => Set<MeetingHistory>();
 
+    public DbSet<MeetingNotification> MeetingNotifications => Set<MeetingNotification>();
+
     public DbSet<Conversation> Conversations => Set<Conversation>();
 
     public DbSet<ChatMessage> Messages => Set<ChatMessage>();

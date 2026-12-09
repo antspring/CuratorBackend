@@ -383,6 +383,51 @@ namespace Infrastructure.Persistence.Migrations
                     b.ToTable("meeting_history", (string)null);
                 });
 
+            modelBuilder.Entity("Domain.Meetings.MeetingNotification", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<string>("Body")
+                        .IsRequired()
+                        .HasMaxLength(4000)
+                        .HasColumnType("character varying(4000)")
+                        .HasColumnName("body");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<DateTimeOffset?>("DeliveredAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("delivered_at");
+
+                    b.Property<Guid>("MeetingHistoryId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("meeting_history_id");
+
+                    b.Property<DateTimeOffset?>("ReadAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("read_at");
+
+                    b.Property<Guid>("RecipientId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("recipient_id");
+
+                    b.HasKey("Id")
+                        .HasName("pk_meeting_notifications");
+
+                    b.HasIndex("MeetingHistoryId", "RecipientId")
+                        .IsUnique()
+                        .HasDatabaseName("ix_meeting_notifications_meeting_history_id_recipient_id");
+
+                    b.HasIndex("RecipientId", "CreatedAt", "Id")
+                        .HasDatabaseName("ix_meeting_notifications_recipient_id_created_at_id");
+
+                    b.ToTable("meeting_notifications", (string)null);
+                });
+
             modelBuilder.Entity("Domain.Mentees.MenteeGoal", b =>
                 {
                     b.Property<Guid>("MenteeId")
@@ -1364,6 +1409,23 @@ namespace Infrastructure.Persistence.Migrations
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired()
                         .HasConstraintName("fk_meeting_history_meetings_meeting_id");
+                });
+
+            modelBuilder.Entity("Domain.Meetings.MeetingNotification", b =>
+                {
+                    b.HasOne("Domain.Meetings.MeetingHistory", null)
+                        .WithMany()
+                        .HasForeignKey("MeetingHistoryId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("fk_meeting_notifications_meeting_history_meeting_history_id");
+
+                    b.HasOne("Infrastructure.Identity.ApplicationUser", null)
+                        .WithMany()
+                        .HasForeignKey("RecipientId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("fk_meeting_notifications_users_recipient_id");
                 });
 
             modelBuilder.Entity("Domain.Mentees.MenteeGoal", b =>

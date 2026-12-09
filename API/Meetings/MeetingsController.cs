@@ -64,9 +64,50 @@ public sealed class MeetingsController(MeetingService service) : ControllerBase
     {
         var meeting = await service.FindAsync(meetingId, User.GetUserId(), cancellationToken);
         return meeting is null
-            ? this.ProblemWithCode(StatusCodes.Status404NotFound, ErrorCodes.ResourceNotFound, "Встреча не найдена.")
+            ? MeetingNotFound()
             : Ok(MeetingResponse.From(meeting));
     }
+
+    [HttpPost("meetings/{meetingId:guid}/reschedule")]
+    [ProducesResponseType<MeetingResponse>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict)]
+    public async Task<ActionResult<MeetingResponse>> Reschedule(Guid meetingId, RescheduleMeetingRequest input,
+        CancellationToken cancellationToken)
+    {
+        var command = new RescheduleMeeting(input.StartsAt!.Value, input.EndsAt!.Value, input.LocationOrUrl, input.Reason);
+        var result = await service.RescheduleAsync(meetingId, User.GetUserId(), command, cancellationToken);
+        return ChangeResponse(result);
+    }
+
+    [HttpPost("meetings/{meetingId:guid}/cancel")]
+    [ProducesResponseType<MeetingResponse>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict)]
+    public async Task<ActionResult<MeetingResponse>> Cancel(Guid meetingId, CancelMeetingRequest input,
+        CancellationToken cancellationToken)
+    {
+        var result = await service.CancelAsync(meetingId, User.GetUserId(), input.Reason, cancellationToken);
+        return ChangeResponse(result);
+    }
+
+    private ActionResult<MeetingResponse> ChangeResponse(ChangeMeetingResult result) => result switch
+    {
+        ChangeMeetingResult.Saved saved => Ok(MeetingResponse.From(saved.Meeting)),
+        ChangeMeetingResult.NotFound => MeetingNotFound(),
+        ChangeMeetingResult.InvalidTransition => this.ProblemWithCode(StatusCodes.Status409Conflict,
+            ErrorCodes.InvalidTransition, "Изменить можно только запланированную встречу до её начала."),
+        ChangeMeetingResult.ScheduleConflict => this.ProblemWithCode(StatusCodes.Status409Conflict,
+            ErrorCodes.ScheduleConflict, "Интервал недоступен одному или обоим участникам."),
+        _ => throw new InvalidOperationException($"Неизвестный результат изменения встречи: {result.GetType().Name}"),
+    };
+
+    private ObjectResult MeetingNotFound() => this.ProblemWithCode(StatusCodes.Status404NotFound,
+        ErrorCodes.ResourceNotFound, "Встреча не найдена.");
 
     private ObjectResult MentorshipNotFound() => this.ProblemWithCode(StatusCodes.Status404NotFound,
         ErrorCodes.ResourceNotFound, "Наставническая пара не найдена.");

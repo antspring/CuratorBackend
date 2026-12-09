@@ -6,6 +6,7 @@ using Domain.Mentorships;
 using Infrastructure.Persistence;
 using Infrastructure.Profiles;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 
 namespace Infrastructure.Meetings;
 
@@ -19,15 +20,7 @@ internal sealed class MeetingStore(AppDbContext db, PersonalProfileStore profile
             ? await db.Database.BeginTransactionAsync(cancellationToken)
             : null;
 
-        var participants = await mentorships.FindMentorshipAsync(mentorshipId, userId, cancellationToken);
-        if (participants is null
-            || !await profiles.LockUserAsync(participants.MenteeId, cancellationToken)
-            || !await profiles.LockUserAsync(participants.MentorId, cancellationToken))
-        {
-            return new CreateMeetingResult.MentorshipNotFound();
-        }
-
-        var mentorship = await mentorships.FindMentorshipAsync(mentorshipId, userId, cancellationToken);
+        var mentorship = await LockMentorshipAsync(mentorshipId, userId, cancellationToken);
         if (mentorship is null)
         {
             return new CreateMeetingResult.MentorshipNotFound();
@@ -38,34 +31,26 @@ internal sealed class MeetingStore(AppDbContext db, PersonalProfileStore profile
             return new CreateMeetingResult.MentorshipClosed();
         }
 
-        var meeting = new Meeting(mentorshipId, userId, startsAt, endsAt, locationOrUrl, timeProvider.GetUtcNow());
-        if (meeting.EndsAt - meeting.StartsAt > TimeSpan.FromDays(MentorshipAvailability.MaxRangeDays))
+        var now = timeProvider.GetUtcNow();
+        var slot = new MeetingSlot(startsAt, endsAt, locationOrUrl, now);
+        if (!await IsAvailableAsync(mentorshipId, userId, slot, null, cancellationToken))
         {
             return new CreateMeetingResult.ScheduleConflict();
         }
 
-        var schedule = await mentorships.FindScheduleAsync(mentorshipId, userId, meeting.StartsAt, meeting.EndsAt, cancellationToken);
-        if (schedule is null)
-        {
-            return new CreateMeetingResult.MentorshipNotFound();
-        }
-
-        var free = MentorshipAvailability.FindFree(schedule, meeting.StartsAt, meeting.EndsAt);
-        if (free.Count != 1 || free[0] != new AvailabilityInterval(meeting.StartsAt, meeting.EndsAt))
-        {
-            return new CreateMeetingResult.ScheduleConflict();
-        }
-
+        var meeting = new Meeting(mentorshipId, userId, slot, now);
         db.Meetings.Add(meeting);
         db.MeetingHistory.Add(new MeetingHistory(meeting));
-        await db.SaveChangesAsync(cancellationToken);
-        if (transaction is not null)
-        {
-            await transaction.CommitAsync(cancellationToken);
-        }
+        await SaveAsync(transaction, cancellationToken);
 
         return new CreateMeetingResult.Created(meeting);
     }
+
+    public Task<ChangeMeetingResult> RescheduleAsync(Guid meetingId, Guid userId, RescheduleMeeting input,
+        CancellationToken cancellationToken) => ChangeAsync(meetingId, userId, input, null, cancellationToken);
+
+    public Task<ChangeMeetingResult> CancelAsync(Guid meetingId, Guid userId, string? reason, CancellationToken cancellationToken) =>
+        ChangeAsync(meetingId, userId, null, reason, cancellationToken);
 
     public Task<Meeting?> FindAsync(Guid meetingId, Guid userId, CancellationToken cancellationToken) =>
         MeetingsFor(userId).SingleOrDefaultAsync(meeting => meeting.Id == meetingId, cancellationToken);
@@ -87,6 +72,106 @@ internal sealed class MeetingStore(AppDbContext db, PersonalProfileStore profile
 
         return await query.OrderByDescending(meeting => meeting.CreatedAt).ThenByDescending(meeting => meeting.Id)
             .Take(take).ToListAsync(cancellationToken);
+    }
+
+    private async Task<ChangeMeetingResult> ChangeAsync(Guid meetingId, Guid userId, RescheduleMeeting? reschedule, string? cancelReason,
+        CancellationToken cancellationToken)
+    {
+        await using var transaction = Transaction.Current is null
+            ? await db.Database.BeginTransactionAsync(cancellationToken)
+            : null;
+
+        var query = MeetingsFor(userId).Where(meeting => meeting.Id == meetingId);
+        var mentorshipId = await query.Select(meeting => (Guid?)meeting.MentorshipId).SingleOrDefaultAsync(cancellationToken);
+        var mentorship = mentorshipId is { } pairId ? await LockMentorshipAsync(pairId, userId, cancellationToken) : null;
+        if (mentorship is null)
+        {
+            return new ChangeMeetingResult.NotFound();
+        }
+
+        var meeting = await query.AsTracking().SingleOrDefaultAsync(cancellationToken);
+        if (meeting is null)
+        {
+            return new ChangeMeetingResult.NotFound();
+        }
+
+        if (reschedule is null && meeting.Status == MeetingStatus.Cancelled)
+        {
+            return new ChangeMeetingResult.Saved(meeting);
+        }
+
+        var now = timeProvider.GetUtcNow();
+        if (mentorship.Status != MentorshipStatus.Active || !meeting.CanChange(now))
+        {
+            return new ChangeMeetingResult.InvalidTransition();
+        }
+
+        MeetingHistory history;
+        if (reschedule is { } input)
+        {
+            var slot = new MeetingSlot(input.StartsAt, input.EndsAt, input.LocationOrUrl, now);
+            if (meeting.HasSlot(slot))
+            {
+                return new ChangeMeetingResult.Saved(meeting);
+            }
+
+            if (!await IsAvailableAsync(mentorship.Id, userId, slot, meeting.Id, cancellationToken))
+            {
+                return new ChangeMeetingResult.ScheduleConflict();
+            }
+
+            history = meeting.Reschedule(slot, userId, input.Reason, now);
+        }
+        else
+        {
+            history = meeting.Cancel(userId, cancelReason, now);
+        }
+
+        db.MeetingHistory.Add(history);
+        db.MeetingNotifications.AddRange(new MeetingNotification(history, mentorship.MenteeId),
+            new MeetingNotification(history, mentorship.MentorId));
+        await SaveAsync(transaction, cancellationToken);
+        return new ChangeMeetingResult.Saved(meeting);
+    }
+
+    private async Task<Mentorship?> LockMentorshipAsync(Guid mentorshipId, Guid userId, CancellationToken cancellationToken)
+    {
+        var participants = await mentorships.FindMentorshipAsync(mentorshipId, userId, cancellationToken);
+        if (participants is null || !await profiles.LockUserAsync(participants.MenteeId, cancellationToken)
+            || !await profiles.LockUserAsync(participants.MentorId, cancellationToken))
+        {
+            return null;
+        }
+
+        return await mentorships.FindMentorshipAsync(mentorshipId, userId, cancellationToken);
+    }
+
+    private async Task<bool> IsAvailableAsync(Guid mentorshipId, Guid userId, MeetingSlot slot, Guid? excludedMeetingId,
+        CancellationToken cancellationToken)
+    {
+        if (slot.EndsAt - slot.StartsAt > TimeSpan.FromDays(MentorshipAvailability.MaxRangeDays))
+        {
+            return false;
+        }
+
+        var schedule = await mentorships.FindScheduleAsync(mentorshipId, userId, slot.StartsAt, slot.EndsAt,
+            cancellationToken, excludedMeetingId);
+        if (schedule is null)
+        {
+            return false;
+        }
+
+        var free = MentorshipAvailability.FindFree(schedule, slot.StartsAt, slot.EndsAt);
+        return free.Count == 1 && free[0] == new AvailabilityInterval(slot.StartsAt, slot.EndsAt);
+    }
+
+    private async Task SaveAsync(IDbContextTransaction? transaction, CancellationToken cancellationToken)
+    {
+        await db.SaveChangesAsync(cancellationToken);
+        if (transaction is not null)
+        {
+            await transaction.CommitAsync(cancellationToken);
+        }
     }
 
     private IQueryable<Meeting> MeetingsFor(Guid userId) => db.Meetings.AsNoTracking()

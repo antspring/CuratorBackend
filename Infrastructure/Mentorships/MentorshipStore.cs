@@ -150,7 +150,7 @@ internal sealed class MentorshipStore(AppDbContext db, PersonalProfileStore prof
         MentorshipsFor(userId).SingleOrDefaultAsync(mentorship => mentorship.Id == mentorshipId, cancellationToken);
 
     public async Task<MentorshipSchedule?> FindScheduleAsync(Guid mentorshipId, Guid userId, DateTimeOffset rangeStart, DateTimeOffset rangeEnd,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, Guid? excludedMeetingId = null)
     {
         var context = await (from mentorship in MentorshipsFor(userId)
                              join mentee in db.MenteeProfiles on mentorship.MenteeId equals mentee.UserId
@@ -167,6 +167,7 @@ internal sealed class MentorshipStore(AppDbContext db, PersonalProfileStore prof
                           join mentorship in db.Mentorships on meeting.MentorshipId equals mentorship.Id
                           where (mentorship.MenteeId == context.MenteeId || mentorship.MentorId == context.MentorId)
                               && meeting.Status == MeetingStatus.Scheduled && meeting.StartsAt < rangeEnd && meeting.EndsAt > rangeStart
+                              && (excludedMeetingId == null || meeting.Id != excludedMeetingId)
                           orderby meeting.StartsAt
                           select new AvailabilityInterval(meeting.StartsAt, meeting.EndsAt))
             .ToListAsync(cancellationToken);

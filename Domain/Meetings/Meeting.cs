@@ -19,32 +19,12 @@ public sealed class Meeting
     {
     }
 
-    public Meeting(Guid mentorshipId, Guid createdBy, DateTimeOffset startsAt, DateTimeOffset endsAt,
-        string? locationOrUrl, DateTimeOffset now)
+    public Meeting(Guid mentorshipId, Guid createdBy, MeetingSlot slot, DateTimeOffset now)
     {
         MentorshipId = Require.Id(mentorshipId, nameof(mentorshipId));
         CreatedBy = Require.Id(createdBy, nameof(createdBy));
-        StartsAt = DatabaseTime(startsAt);
-        EndsAt = DatabaseTime(endsAt);
-        CreatedAt = DatabaseTime(now);
-        if (StartsAt <= CreatedAt)
-        {
-            throw new DomainException(nameof(startsAt), "Встреча должна начинаться в будущем.");
-        }
-
-        if (EndsAt <= StartsAt)
-        {
-            throw new DomainException(nameof(endsAt), "Встреча должна заканчиваться позже начала.");
-        }
-
-        LocationOrUrl = string.IsNullOrWhiteSpace(locationOrUrl)
-            ? null
-            : Require.Text(locationOrUrl, 1, LocationMaxLength, nameof(locationOrUrl));
-        if (LocationOrUrl?.Contains('\0') == true)
-        {
-            throw new DomainException(nameof(locationOrUrl), "Место встречи содержит недопустимый символ.");
-        }
-
+        ApplySlot(slot);
+        CreatedAt = MeetingSlot.NormalizeTime(now);
         Id = Guid.CreateVersion7();
         UpdatedAt = CreatedAt;
     }
@@ -69,6 +49,51 @@ public sealed class Meeting
 
     public DateTimeOffset UpdatedAt { get; private set; }
 
-    private static DateTimeOffset DatabaseTime(DateTimeOffset value) =>
-        new(value.UtcTicks - value.UtcTicks % TimeSpan.TicksPerMicrosecond, TimeSpan.Zero);
+    public bool CanChange(DateTimeOffset now) => Status == MeetingStatus.Scheduled && StartsAt > now;
+
+    public bool HasSlot(MeetingSlot slot) =>
+        StartsAt == slot.StartsAt && EndsAt == slot.EndsAt && LocationOrUrl == slot.LocationOrUrl;
+
+    public MeetingHistory Reschedule(MeetingSlot slot, Guid changedBy, string? reason, DateTimeOffset now)
+    {
+        EnsureCanChange(now);
+        var note = NormalizeReason(reason);
+        ApplySlot(slot);
+        UpdatedAt = MeetingSlot.NormalizeTime(now);
+        return new MeetingHistory(this, changedBy, MeetingEventType.Rescheduled, note);
+    }
+
+    public MeetingHistory Cancel(Guid changedBy, string? reason, DateTimeOffset now)
+    {
+        EnsureCanChange(now);
+        CancellationReason = NormalizeReason(reason);
+        Status = MeetingStatus.Cancelled;
+        UpdatedAt = MeetingSlot.NormalizeTime(now);
+        return new MeetingHistory(this, changedBy, MeetingEventType.Cancelled, CancellationReason);
+    }
+
+    private void ApplySlot(MeetingSlot slot)
+    {
+        StartsAt = slot.StartsAt;
+        EndsAt = slot.EndsAt;
+        LocationOrUrl = slot.LocationOrUrl;
+    }
+
+    private void EnsureCanChange(DateTimeOffset now)
+    {
+        if (!CanChange(now))
+        {
+            throw new InvalidOperationException("Изменить можно только запланированную встречу до её начала.");
+        }
+    }
+
+    private static string? NormalizeReason(string? reason)
+    {
+        if (reason?.Contains('\0') == true)
+        {
+            throw new DomainException(nameof(reason), "Причина содержит недопустимый символ.");
+        }
+
+        return string.IsNullOrWhiteSpace(reason) ? null : Require.Text(reason, 1, ReasonMaxLength, nameof(reason));
+    }
 }
