@@ -645,6 +645,76 @@ public sealed class MentorshipRequestsTests(ApiFactory factory) : IClassFixture<
             HttpStatusCode.BadRequest, "invalid_cursor");
     }
 
+    [Fact]
+    public async Task Calendar_LimitsEventsToOwnPairsAndPagesByStartAndId()
+    {
+        var (mentee, menteeId) = await factory.ParticipantAsync(Roles.Mentee);
+        var (mentor, mentorId) = await factory.ParticipantAsync(Roles.Mentor);
+        var (otherMentor, otherMentorId) = await factory.ParticipantAsync(Roles.Mentor);
+        var (outsider, outsiderId) = await factory.ParticipantAsync(Roles.Mentee);
+        var first = await CreatePairAsync(mentee, mentor, mentorId);
+        var second = await CreatePairAsync(mentee, otherMentor, otherMentorId);
+        var otherPair = await CreatePairAsync(outsider, mentor, mentorId);
+        var from = new DateTimeOffset(DateTime.UtcNow.Date.AddDays(2).AddHours(10), TimeSpan.Zero);
+        var to = from.AddHours(4);
+        var endedAtFrom = CalendarFixture(first.Id, menteeId, from.AddHours(-1), from);
+        endedAtFrom.Cancel(mentorId, null, from.AddDays(-1));
+        var overlapsFrom = CalendarFixture(first.Id, menteeId, from.AddMinutes(-30), from.AddMinutes(30));
+        var cancelled = CalendarFixture(first.Id, menteeId, from.AddHours(1), from.AddHours(2));
+        cancelled.Cancel(mentorId, null, from.AddDays(-1));
+        var completed = CalendarFixture(second.Id, menteeId, cancelled.StartsAt, cancelled.EndsAt);
+        Assert.True(completed.TryRecordOutcome(MeetingOutcome.Completed, otherMentorId, completed.EndsAt, out _));
+        var missed = CalendarFixture(second.Id, menteeId, from.AddHours(3), to.AddMinutes(30));
+        Assert.True(missed.TryRecordOutcome(MeetingOutcome.Missed, menteeId, missed.EndsAt, out _));
+        var startsAtTo = CalendarFixture(first.Id, menteeId, to, to.AddHours(1));
+        var foreign = CalendarFixture(otherPair.Id, outsiderId, from.AddHours(2), from.AddHours(3));
+
+        await using var scope = factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        db.Meetings.AddRange(endedAtFrom, overlapsFrom, cancelled, completed, missed, startsAtTo, foreign);
+        await db.SaveChangesAsync();
+
+        var range = CalendarPath(from, to);
+        var firstPage = (await mentee.GetFromJsonAsync<CalendarPageDto>($"{range}&limit=2"))!;
+        var cursor = Uri.EscapeDataString(Assert.IsType<string>(firstPage.NextCursor));
+        var offset = TimeSpan.FromHours(5);
+        var equivalentRange = CalendarPath(from.ToOffset(offset), to.ToOffset(offset));
+        var secondPage = (await mentee.GetFromJsonAsync<CalendarPageDto>($"{equivalentRange}&cursor={cursor}"))!;
+        Assert.Null(secondPage.NextCursor);
+        var items = firstPage.Items.Concat(secondPage.Items).ToArray();
+        var expected = new[] { overlapsFrom, cancelled, completed, missed }.OrderBy(item => item.StartsAt).ThenBy(item => item.Id)
+            .Select(item => new CalendarEventDto(item.MentorshipId, item.Id, item.StartsAt, item.EndsAt,
+                item.Status.ToString().ToLowerInvariant(), "meeting", "Наставническая встреча"));
+        Assert.Equal(expected, items);
+
+        var filtered = (await mentee.GetFromJsonAsync<CalendarPageDto>($"{range}&mentorshipId={second.Id}"))!;
+        Assert.Equal(new[] { completed.Id, missed.Id }, filtered.Items.Select(item => item.EntityId));
+        var outsiderCalendar = (await outsider.GetFromJsonAsync<CalendarPageDto>(range))!;
+        Assert.Equal(foreign.Id, Assert.Single(outsiderCalendar.Items).EntityId);
+        var extended = (await mentee.GetFromJsonAsync<CalendarPageDto>(CalendarPath(to, to.AddTicks(1))))!;
+        Assert.Contains(extended.Items, item => item.EntityId == startsAtTo.Id);
+
+        await AssertProblemAsync(await mentee.GetAsync($"{range}&mentorshipId={otherPair.Id}"),
+            HttpStatusCode.NotFound, "resource_not_found");
+        await AssertProblemAsync(await outsider.GetAsync($"{range}&cursor={cursor}"), HttpStatusCode.BadRequest, "invalid_cursor");
+        await AssertProblemAsync(await mentee.GetAsync($"{range}&mentorshipId={first.Id}&cursor={cursor}"),
+            HttpStatusCode.BadRequest, "invalid_cursor");
+        await AssertProblemAsync(await mentee.GetAsync($"{CalendarPath(from, to.AddDays(1))}&cursor={cursor}"),
+            HttpStatusCode.BadRequest, "invalid_cursor");
+        await ProfileTestData.AssertFieldErrorAsync(await mentee.GetAsync(CalendarPath(from, from.AddDays(91))), "to");
+        await ProfileTestData.AssertFieldErrorAsync(await mentee.GetAsync(CalendarPath(from, from)), "to");
+        Assert.Equal(HttpStatusCode.Unauthorized, (await factory.CreateClient().GetAsync(range)).StatusCode);
+    }
+
+    private static Meeting CalendarFixture(Guid mentorshipId, Guid creatorId, DateTimeOffset startsAt, DateTimeOffset endsAt)
+    {
+        var now = startsAt.AddDays(-2);
+        return new Meeting(mentorshipId, creatorId, new MeetingSlot(startsAt, endsAt, null, now), now);
+    }
+
+    private static string CalendarPath(DateTimeOffset from, DateTimeOffset to) =>
+        $"/api/v1/calendar?from={Uri.EscapeDataString($"{from:O}")}&to={Uri.EscapeDataString($"{to:O}")}";
+
     private static async Task SetAvailabilityAsync(HttpClient client, string role, string[] days, string startTime,
         string endTime, string timeZoneId)
     {
@@ -691,6 +761,11 @@ public sealed class MentorshipRequestsTests(ApiFactory factory) : IClassFixture<
         DateTimeOffset EndsAt, string? Reason, DateTimeOffset ChangedAt);
 
     private sealed record MeetingHistoryPageDto(MeetingHistoryDto[] Items, string? NextCursor);
+
+    private sealed record CalendarEventDto(Guid MentorshipId, Guid EntityId, DateTimeOffset StartsAt, DateTimeOffset EndsAt,
+        string Status, string Kind, string Title);
+
+    private sealed record CalendarPageDto(CalendarEventDto[] Items, string? NextCursor);
 
     private sealed record AcceptanceDto(RequestDto Request, MentorshipDto Mentorship);
 }
